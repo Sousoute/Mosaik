@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fabrique dist/Repartition-x86_64.AppImage.
+# Fabrique dist/Mosaik-1.0.0-x86_64.AppImage.
 # Requis : cargo, cargo-zigbuild et ziglang (pip install cargo-zigbuild ziglang), curl, ar.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,9 +16,9 @@ sha256sum -c packaging/SHA256SUMS
 # glibc 2.31 : fonctionne dès Ubuntu 20.04 et Debian 11.
 cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
 app=$cache/AppDir; rm -rf "$app"; mkdir -p "$app/usr/bin" "$app/usr/lib/secours" "$app/usr/share/licenses"
-install -m755 target/x86_64-unknown-linux-gnu/release/repartition "$app/usr/bin/"
+install -m755 target/x86_64-unknown-linux-gnu/release/mosaik "$app/usr/bin/"
 install -m755 packaging/AppRun "$app/AppRun"
-cp packaging/repartition.desktop assets/repartition.png "$app/"
+cp packaging/mosaik.desktop assets/mosaik.png "$app/"
 cp assets/OFL.txt "$app/usr/share/licenses/Atkinson-OFL.txt"
 for d in xkb xkbx11 xcbxkb; do
     x=$cache/$d; rm -rf "$x"; mkdir "$x"
@@ -27,4 +27,4 @@ for d in xkb xkbx11 xcbxkb; do
     for c in "$x"/usr/share/doc/*/copyright; do cp "$c" "$app/usr/share/licenses/$(basename "$(dirname "$c")")"; done
 done
 chmod +x "$cache/appimagetool"
-ARCH=x86_64 "$cache/appimagetool" --appimage-extract-and-run --no-appstream --runtime-file "$cache/runtime" "$app" dist/Repartition-x86_64.AppImage
+ARCH=x86_64 "$cache/appimagetool" --appimage-extract-and-run --no-appstream --runtime-file "$cache/runtime" "$app" dist/Mosaik-1.0.0-x86_64.AppImage

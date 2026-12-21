@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Répartition des classes
+Name=Mosaïk
 Comment=Composer visuellement les classes d'un collège
-Exec=repartition %f
-Icon=repartition
+Exec=mosaik %f
+Icon=mosaik
 Categories=Education;
 Terminal=false

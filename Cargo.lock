@@ -1376,6 +1376,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mosaik"
+version = "1.0.0"
+dependencies = [
+ "argon2",
+ "chacha20poly1305",
+ "ciborium",
+ "csv",
+ "eframe",
+ "encoding_rs",
+ "image",
+ "rfd",
+ "serde",
+ "serde_bytes",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2124,24 +2142,6 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
-
-[[package]]
-name = "repartition"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "chacha20poly1305",
- "ciborium",
- "csv",
- "eframe",
- "encoding_rs",
- "image",
- "rfd",
- "serde",
- "serde_bytes",
- "tempfile",
- "zeroize",
-]
 
 [[package]]
 name = "rfd"

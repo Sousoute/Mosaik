@@ -1,6 +1,6 @@
 [package]
-name = "repartition"
-version = "0.1.0"
+name = "mosaik"
+version = "1.0.0"
 edition = "2024"
 description = "Composer visuellement les classes d'un collège"
 

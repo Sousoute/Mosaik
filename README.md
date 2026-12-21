@@ -1,10 +1,15 @@
-# Répartition des classes
+# Mosaïk
 
-Application Linux pour composer visuellement les classes d'un collège.
+Application Linux pour composer visuellement les classes d'un collège : une carte par élève, avec photo et tags, à glisser d'une classe à l'autre. Mosaïk compte, compare et alerte ; l'équipe décide.
+
+![Le tableau de Mosaïk, avec des élèves fictifs](docs/capture.png)
+
+Tout reste sur l'ordinateur, dans un fichier chiffré (`.repart`). Mosaïk n'est pas affilié à Pronote ni à Index Éducation.
 
 ## Lancer
-Rendre `Repartition-x86_64.AppImage` exécutable (clic droit > Propriétés, ou `chmod +x`), puis double-cliquer.
-S'il ne démarre pas faute de FUSE : `./Repartition-x86_64.AppImage --appimage-extract-and-run`.
+Télécharger l'AppImage depuis la page *Releases*. Prévu pour Zorin OS 16 ou plus récent, Ubuntu 20.04+, Debian 11+ (PC 64 bits).
+Rendre `Mosaik-1.0.0-x86_64.AppImage` exécutable (clic droit > Propriétés, ou `chmod +x`), puis double-cliquer.
+S'il ne démarre pas faute de FUSE : `./Mosaik-1.0.0-x86_64.AppImage --appimage-extract-and-run`.
 
 ## En bref
 1. Créer un fichier, choisir un mot de passe. **Il n'existe aucun moyen de le retrouver.**

@@ -21,7 +21,7 @@ fn recent_file() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
-    Some(base.join("repartition/dernier-fichier"))
+    Some(base.join("mosaik/dernier-fichier"))
 }
 
 pub fn remember(p: &Path) {
@@ -62,7 +62,8 @@ impl Home {
             egui::Area::new(egui::Id::unique("accueil")).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ui.ctx(), |ui| {
                 egui::Frame::new().fill(CARD).corner_radius(12).inner_margin(32).show(ui, |ui| {
                     ui.set_width(430.0);
-                    ui.label(egui::RichText::new("Répartition des classes").font(bold(29.0)));
+                    ui.label(egui::RichText::new("Mosaïk").font(bold(32.0)));
+                    ui.label("Composer les classes, élève par élève");
                     if self.ask.is_some() { self.password(ui, jobs) } else { demo = self.choices(ui, jobs) }
                     if let Some(e) = &self.error {
                         ui.colored_label(ALERT, e);
@@ -74,7 +75,7 @@ impl Home {
     }
 
     fn choices(&mut self, ui: &mut egui::Ui, jobs: &Jobs) -> bool {
-        ui.label(muted("Tout reste sur cet ordinateur, dans un fichier chiffré."));
+        ui.label(muted(concat!("Version ", env!("CARGO_PKG_VERSION"), ". Tout reste sur cet ordinateur, dans un fichier chiffré.")));
         ui.add_space(12.0);
         let wide = vec2(ui.available_width(), 42.0);
         let recent = self.recent.get_or_insert_with(|| {
