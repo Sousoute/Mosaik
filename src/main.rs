@@ -12,6 +12,15 @@ mod ui;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // L'AppImage peut fournir des bibliothèques de secours. Elles sont pour nous seuls : les
+    // transmettre ferait échouer les programmes du système que nous lançons (zenity).
+    if let Some(before) = std::env::var_os("REPARTITION_LD_AVANT") {
+        // SAFETY : aucun autre fil d'exécution n'existe encore.
+        unsafe {
+            if before.is_empty() { std::env::remove_var("LD_LIBRARY_PATH") } else { std::env::set_var("LD_LIBRARY_PATH", before) }
+            std::env::remove_var("REPARTITION_LD_AVANT");
+        }
+    }
     let arg = std::env::args_os().nth(1).map(Into::into);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/repartition.png")).unwrap_or_default();
     let options = eframe::NativeOptions {

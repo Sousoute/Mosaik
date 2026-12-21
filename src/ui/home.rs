@@ -88,7 +88,7 @@ impl Home {
                 return false;
             }
         }
-        let filter = ("Fichier de répartition", &["repart"]);
+        let filter = ("Classes (.repart)", &["repart"]);
         ui.add_enabled_ui(!self.busy, |ui| {
             if ui.add_sized(wide, egui::Button::new("Créer un fichier…")).clicked() {
                 self.busy = true;
