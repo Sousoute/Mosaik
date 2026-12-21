@@ -1,0 +1,359 @@
+mod board;
+mod dialogs;
+mod home;
+mod theme;
+
+use crate::history::History;
+use crate::model::*;
+use crate::photos::{self, Loaded};
+use crate::saver::Saver;
+use crate::store::Vault;
+use crate::{demo, export, import};
+use dialogs::Dialog;
+use eframe::egui::{self, Key, Modifiers};
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+/// Résultats des tâches lancées hors du fil d'affichage.
+enum Msg {
+    NewPath(PathBuf),
+    OpenPath(PathBuf),
+    Opened(Result<(Vault, Project), String>),
+    List(Result<String, String>),
+    Photos(Loaded),
+    OnePhoto(Id, Result<Arc<serde_bytes::ByteBuf>, String>),
+    CopyPath(PathBuf),
+    Exported(Result<PathBuf, String>),
+    /// Vrai : la fenêtre de choix n'a manifestement pas pu s'ouvrir.
+    Cancelled(bool),
+}
+
+const NO_PICKER: &str = "Aucune fenêtre de choix de fichier n'a pu s'ouvrir. Installez le paquet « zenity », ou glissez le fichier sur cette fenêtre.";
+
+#[derive(Clone)]
+struct Jobs {
+    tx: Sender<Msg>,
+    ctx: egui::Context,
+}
+
+impl Jobs {
+    fn run(&self, f: impl FnOnce() -> Msg + Send + 'static) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let m = match f() {
+                // Personne n'annule en moins d'un quart de seconde.
+                Msg::Cancelled(_) => Msg::Cancelled(start.elapsed().as_millis() < 250),
+                m => m,
+            };
+            let _ = me.tx.send(m);
+            me.ctx.request_repaint();
+        });
+    }
+}
+
+pub struct App {
+    home: home::Home,
+    doc: Option<Doc>,
+    jobs: Jobs,
+    rx: Receiver<Msg>,
+}
+
+pub struct Doc {
+    h: History,
+    /// Absent pour l'exemple fictif.
+    saver: Option<Saver>,
+    level: usize,
+    sel: BTreeSet<Id>,
+    anchor: Option<Id>,
+    search: String,
+    filter: BTreeSet<Id>,
+    hide_tags: bool,
+    rows: bool,
+    tile: f32,
+    hover_tag: Option<Id>,
+    dialog: Option<Dialog>,
+    notice: Option<(String, bool)>,
+    busy: bool,
+    leaving: bool,
+    textures: HashMap<Id, (Arc<serde_bytes::ByteBuf>, egui::TextureHandle)>,
+    jobs: Jobs,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, arg: Option<PathBuf>) -> Self {
+        theme::install(&cc.egui_ctx);
+        let (tx, rx) = channel();
+        let mut home = home::Home::default();
+        if let Some(p) = arg {
+            if p.exists() { home.ask_open(p) } else { home.ask_new(p) }
+        }
+        Self { home, doc: None, jobs: Jobs { tx, ctx: cc.egui_ctx.clone() }, rx }
+    }
+
+    fn enter(&mut self, p: Project, vault: Option<Vault>) {
+        let ctx = self.jobs.ctx.clone();
+        self.doc = Some(Doc {
+            h: History::new(p),
+            saver: vault.map(|v| Saver::new(v, move || ctx.request_repaint())),
+            level: 0,
+            sel: Default::default(),
+            anchor: None,
+            search: String::new(),
+            filter: Default::default(),
+            hide_tags: false,
+            rows: false,
+            tile: 92.0,
+            hover_tag: None,
+            dialog: None,
+            notice: None,
+            busy: false,
+            leaving: false,
+            textures: Default::default(),
+            jobs: self.jobs.clone(),
+        });
+        self.home = Default::default();
+    }
+
+    fn receive(&mut self, m: Msg) {
+        match (m, &mut self.doc) {
+            (Msg::NewPath(p), None) => self.home.ask_new(p),
+            (Msg::OpenPath(p), None) => self.home.ask_open(p),
+            (Msg::Opened(r), None) => match r {
+                Ok((v, p)) => {
+                    home::remember(&v.path);
+                    self.enter(p, Some(v));
+                }
+                Err(e) => self.home.fail(e),
+            },
+            (Msg::Cancelled(true), None) => self.home.fail(NO_PICKER.into()),
+            (Msg::Cancelled(false), None) => self.home.busy = false,
+            (m, Some(d)) => d.receive(m),
+            _ => {}
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        while let Ok(m) = self.rx.try_recv() {
+            self.receive(m);
+        }
+        let ctx = ui.ctx().clone();
+        let dropped: Vec<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        let Some(d) = &mut self.doc else {
+            if let Some(p) = dropped.into_iter().find(|p| p.extension().is_some_and(|e| e == "repart")) {
+                self.home.ask_open(p);
+            }
+            if self.home.show(ui, &self.jobs) {
+                self.enter(demo::project(), None);
+            }
+            return;
+        };
+        if !dropped.is_empty() && d.dialog.is_none() {
+            d.dropped(dropped);
+        }
+        if (closing || d.leaving)
+            && let Some(s) = &mut d.saver
+            && !s.flush(&d.h)
+        {
+            d.leaving = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            d.dialog = Some(Dialog::SaveFailed);
+        }
+        if d.leaving {
+            self.doc = None;
+            ctx.request_repaint();
+            return;
+        }
+        d.show(ui);
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Some(d) = &mut self.doc
+            && let Some(s) = &mut d.saver
+        {
+            s.flush(&d.h);
+        }
+    }
+}
+
+impl Doc {
+    fn lv(&self) -> Option<&Level> {
+        self.h.get().levels.get(self.level)
+    }
+
+    fn edit_level<R>(&mut self, f: impl FnOnce(&mut Level) -> R) -> Option<R> {
+        let i = self.level;
+        self.h.edit(|p| p.levels.get_mut(i).map(f))
+    }
+
+    fn say(&mut self, s: impl Into<String>) {
+        self.notice = Some((s.into(), false));
+    }
+    fn fail(&mut self, s: impl Into<String>) {
+        self.notice = Some((s.into(), true));
+    }
+
+    fn receive(&mut self, m: Msg) {
+        self.busy = false;
+        match m {
+            Msg::List(Ok(text)) => self.dialog = Some(Dialog::Import(import::parse(&text))),
+            Msg::List(Err(e)) | Msg::Exported(Err(e)) | Msg::OnePhoto(_, Err(e)) => self.fail(e),
+            Msg::Exported(Ok(p)) => self.say(format!("Classes exportées dans {}", p.display())),
+            Msg::Photos(l) => {
+                let n = l.photos.len();
+                self.h.edit(|p| {
+                    // Les identifiants sont uniques dans tout le fichier.
+                    for s in p.levels.iter_mut().flat_map(|l| &mut l.students) {
+                        if let Some((_, ph)) = l.photos.iter().find(|x| x.0 == s.id) {
+                            s.photo = Some(ph.clone());
+                        }
+                    }
+                });
+                if l.problems.is_empty() {
+                    self.say(format!("{n} photos associées."));
+                } else {
+                    self.dialog = Some(Dialog::Report {
+                        title: format!("{n} photos associées, {} à vérifier", l.problems.len()),
+                        intro: "Pour ces fichiers, ouvrez la fiche de l'élève (double-clic) et choisissez la photo à la main.".into(),
+                        lines: l.problems,
+                    });
+                }
+            }
+            Msg::OnePhoto(id, Ok(ph)) => {
+                if let Some(Dialog::Student { draft, .. }) = &mut self.dialog
+                    && draft.id == id
+                {
+                    draft.photo = Some(ph);
+                }
+            }
+            Msg::CopyPath(p) => {
+                if let Some(s) = &mut self.saver {
+                    s.switch(p, &self.h);
+                    self.say("Vous travaillez maintenant dans la copie.");
+                }
+            }
+            Msg::Cancelled(true) => self.fail(NO_PICKER),
+            _ => {}
+        }
+    }
+
+    fn dropped(&mut self, files: Vec<PathBuf>) {
+        if self.lv().is_none() {
+            return self.fail("Créez d'abord un niveau.");
+        }
+        if files.iter().all(|f| f.is_dir() || photos::is_image(f)) {
+            self.load_photos(files);
+        } else {
+            self.read_list(files[0].clone());
+        }
+    }
+
+    fn read_list(&mut self, f: PathBuf) {
+        self.busy = true;
+        self.jobs.run(move || Msg::List(read_list(&f)));
+    }
+
+    fn load_photos(&mut self, files: Vec<PathBuf>) {
+        let Some(l) = self.lv() else { return };
+        let students: Vec<Student> =
+            l.students.iter().map(|s| Student { photo: None, ..s.clone() }).collect();
+        self.busy = true;
+        self.jobs.run(move || Msg::Photos(photos::load(&files, &students)));
+    }
+
+    fn pick_list(&mut self) {
+        self.jobs.run(|| {
+            match rfd::FileDialog::new().set_title("Liste exportée de Pronote").add_filter("Liste CSV ou texte", &["csv", "txt", "tsv"]).pick_file() {
+                Some(f) => Msg::List(read_list(&f)),
+                None => Msg::Cancelled(false),
+            }
+        });
+    }
+
+    fn pick_photos(&mut self) {
+        let Some(l) = self.lv() else { return };
+        let students: Vec<Student> =
+            l.students.iter().map(|s| Student { photo: None, ..s.clone() }).collect();
+        self.jobs.run(move || {
+            match rfd::FileDialog::new().set_title("Dossier contenant les photos").pick_folder() {
+                Some(f) => Msg::Photos(photos::load(&[f], &students)),
+                None => Msg::Cancelled(false),
+            }
+        });
+    }
+
+    fn pick_copy(&mut self) {
+        self.jobs.run(|| {
+            match rfd::FileDialog::new().set_title("Enregistrer une copie").set_file_name("classes-copie.repart").save_file() {
+                Some(f) => Msg::CopyPath(f),
+                None => Msg::Cancelled(false),
+            }
+        });
+    }
+
+    fn export(&mut self, with_tags: bool) {
+        let Some(l) = self.lv() else { return };
+        let data = export::csv(l, &self.h.get().tags, with_tags);
+        let name = format!("{} - {}.csv", l.name, l.scenario().name).replace('/', "-");
+        self.jobs.run(move || {
+            match rfd::FileDialog::new().set_title("Exporter les classes").set_file_name(name).save_file() {
+                Some(f) => Msg::Exported(
+                    std::fs::write(&f, data).map(|_| f).map_err(|e| format!("Export impossible : {e}")),
+                ),
+                None => Msg::Cancelled(false),
+            }
+        });
+    }
+
+    fn move_to(&mut self, ids: &[Id], class: Option<Id>) {
+        self.edit_level(|l| l.place(ids, class));
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if let Some(s) = &mut self.saver
+            && let Some(d) = s.tick(&self.h)
+        {
+            ctx.request_repaint_after(d);
+        }
+        if self.dialog.is_none() && !ctx.egui_wants_keyboard_input() {
+            let cmd = Modifiers::COMMAND;
+            if ctx.input_mut(|i| i.consume_key(cmd | Modifiers::SHIFT, Key::Z) || i.consume_key(cmd, Key::Y)) {
+                self.h.redo();
+            }
+            if ctx.input_mut(|i| i.consume_key(cmd, Key::Z)) {
+                self.h.undo();
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.sel.clear();
+                egui::DragAndDrop::clear_payload(&ctx);
+            }
+        }
+        // Annuler peut avoir retiré un niveau, un tag ou des élèves.
+        self.level = self.level.min(self.h.get().levels.len().saturating_sub(1));
+        let ids: BTreeSet<Id> = self.lv().map(|l| l.students.iter().map(|s| s.id).collect()).unwrap_or_default();
+        self.sel.retain(|i| ids.contains(i));
+        let tags = &self.h.get().tags;
+        self.filter.retain(|f| tags.iter().any(|t| t.id == *f));
+
+        self.board(ui);
+        self.dialogs(&ctx);
+    }
+}
+
+fn read_list(f: &std::path::Path) -> Result<String, String> {
+    let bytes = std::fs::read(f).map_err(|e| format!("Lecture impossible : {e}"))?;
+    if bytes.starts_with(b"PK") || bytes.starts_with(&[0xd0, 0xcf]) || bytes.starts_with(b"%PDF") {
+        return Err("C'est un classeur ou un PDF. Exportez la liste en CSV, ou copiez le tableau et utilisez « Coller une liste ».".into());
+    }
+    if bytes.starts_with(b"REPART") || (bytes.contains(&0) && encoding_rs::Encoding::for_bom(&bytes).is_none()) {
+        return Err("Ce fichier n'est pas une liste d'élèves.".into());
+    }
+    Ok(import::decode(&bytes))
+}

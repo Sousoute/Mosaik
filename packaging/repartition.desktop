@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Répartition des classes
+Comment=Composer visuellement les classes d'un collège
+Exec=repartition %f
+Icon=repartition
+Categories=Education;
+Terminal=false

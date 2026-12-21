@@ -25,6 +25,6 @@ Perdre du travail ; laisser fuiter des données d'élèves ; import qui échoue 
 3. GTK4/relm4 : natif, mais bibliothèques lourdes à embarquer.
 
 ## Choix du réalisateur
-- Seuil d'alerte d'un tag : la classe s'écarte de la moyenne du niveau d'au moins 2 élèves (arrondi compris).
+- Seuil d'alerte d'un tag : la classe s'écarte d'au moins 2 élèves (réglable) d'une répartition au prorata de son effectif. Un tag peut être exclu de cette surveillance (latin, bilangue…).
 - Argon2id + XChaCha20-Poly1305 ; écriture atomique, copie de secours de la version précédente.
 - Photos réduites et stockées dans le fichier chiffré.

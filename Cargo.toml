@@ -1,0 +1,29 @@
+[package]
+name = "repartition"
+version = "0.1.0"
+edition = "2024"
+description = "Composer visuellement les classes d'un collège"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+zeroize = "1"
+ciborium = "0.2"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_bytes = "0.11"
+csv = "1"
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
+rfd = "0.18"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
