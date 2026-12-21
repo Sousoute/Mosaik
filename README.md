@@ -23,3 +23,11 @@ Les exports CSV, eux, ne sont pas chiffrés.
 
 ## Développer
 `cargo test` ; `packaging/build.sh` fabrique l'AppImage.
+
+Pour publier une version : changer `version` dans `Cargo.toml`, écrire `docs/versions/<version>.md`, puis lancer *Actions > Publier une version > Run workflow*.
+
+## Licence
+
+Copyright (C) 2026 Sousoute. Mosaïk est un logiciel libre, sous [licence GPL-3.0](LICENSE) ou ultérieure : chacun peut l'utiliser, l'étudier et le modifier ; les versions redistribuées doivent rester libres. Il est fourni sans aucune garantie.
+
+La police Atkinson Hyperlegible Next est distribuée sous [licence OFL](assets/OFL.txt).

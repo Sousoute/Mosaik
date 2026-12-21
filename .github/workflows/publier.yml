@@ -1,0 +1,38 @@
+# Lancé à la main : onglet Actions > Publier une version > Run workflow.
+# Publie la version indiquée dans Cargo.toml, avec les notes de docs/versions/<version>.md.
+name: Publier une version
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  publier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérifier la version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test -s "docs/versions/$v.md" || { echo "::error::Il manque docs/versions/$v.md"; exit 1; }
+          if gh release view "v$v" >/dev/null 2>&1; then echo "::error::La version $v est déjà publiée."; exit 1; fi
+          echo "V=$v" >> "$GITHUB_ENV"
+      - name: Outils
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal
+          rustup default 1.97.0
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Tests
+        run: cargo test --locked
+      - name: AppImage
+        run: packaging/build.sh
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum "Mosaik-$V-x86_64.AppImage" > SHA256SUMS)
+          gh release create "v$V" --target "$GITHUB_SHA" --title "Mosaïk $V" --notes-file "docs/versions/$V.md" \
+            "dist/Mosaik-$V-x86_64.AppImage" dist/SHA256SUMS
