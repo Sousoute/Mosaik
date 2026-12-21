@@ -1,7 +1,13 @@
-# Lancé à la main : onglet Actions > Publier une version > Run workflow.
-# Publie la version indiquée dans Cargo.toml, avec les notes de docs/versions/<version>.md.
-name: Publier une version
-on: workflow_dispatch
+# Tests à chaque envoi sur main ; publication automatique quand la version de Cargo.toml
+# n'est pas encore publiée, avec les notes de docs/versions/<version>.md.
+name: Tests et publication
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: publication
+  cancel-in-progress: false
 permissions:
   contents: write
 jobs:
@@ -15,9 +21,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          test -s "docs/versions/$v.md" || { echo "::error::Il manque docs/versions/$v.md"; exit 1; }
-          if gh release view "v$v" >/dev/null 2>&1; then echo "::error::La version $v est déjà publiée."; exit 1; fi
           echo "V=$v" >> "$GITHUB_ENV"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$v" --silent 2>err; then
+            echo "La version $v est déjà publiée : tests seulement."; exit 0
+          fi
+          grep -q 'HTTP 404' err || { cat err; exit 1; }
+          test -s "docs/versions/$v.md" || { echo "::error::Il manque docs/versions/$v.md"; exit 1; }
+          echo "NOUVELLE=oui" >> "$GITHUB_ENV"
       - name: Outils
         run: |
           rustup toolchain install 1.97.0 --profile minimal
@@ -28,8 +38,10 @@ jobs:
       - name: Tests
         run: cargo test --locked
       - name: AppImage
+        if: env.NOUVELLE == 'oui'
         run: packaging/build.sh
       - name: Publier
+        if: env.NOUVELLE == 'oui'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

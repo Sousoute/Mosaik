@@ -24,7 +24,7 @@ Les exports CSV, eux, ne sont pas chiffrés.
 ## Développer
 `cargo test` ; `packaging/build.sh` fabrique l'AppImage.
 
-Pour publier une version : changer `version` dans `Cargo.toml`, écrire `docs/versions/<version>.md`, puis lancer *Actions > Publier une version > Run workflow*.
+Pour publier une version : changer `version` dans `Cargo.toml`, écrire `docs/versions/<version>.md`, puis envoyer sur `main`. GitHub lance les tests, fabrique l'AppImage et publie la version.
 
 ## Licence
 
