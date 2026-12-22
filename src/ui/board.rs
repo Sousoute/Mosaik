@@ -1,17 +1,18 @@
 use super::dialogs::Dialog;
 use super::theme::*;
+use super::preview::{self, Cell, Preview, Row, Tone};
 use super::{Doc, Msg, glass, home};
 use crate::model::*;
 use crate::text::norm;
 use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, Id as EId, Painter, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, text::LayoutJob, vec2};
 use std::collections::{BTreeMap, BTreeSet};
 
-const EDGE: f32 = 16.0;
-const GAP: f32 = 12.0;
+pub const EDGE: f32 = 16.0;
+pub const GAP: f32 = 12.0;
 
 /// Élèves en cours de déplacement.
 #[derive(Clone)]
-struct Dragged(Vec<Id>);
+pub struct Dragged(pub Vec<Id>);
 
 /// Compteur survolé : les élèves concernés ressortent.
 #[derive(Clone, Copy, PartialEq)]
@@ -34,7 +35,7 @@ impl Focus {
 }
 
 /// Actions décidées pendant le dessin, appliquées ensuite.
-enum Act {
+pub enum Act {
     Move(Vec<Id>, Option<Id>),
     Click(Id, Vec<Id>),
     Open(Dialog),
@@ -72,16 +73,16 @@ fn spring(at: &mut [f32; 4], speed: &mut [f32; 4], to: [f32; 4], dt: f32) -> boo
 
 /// Les plus grandes vignettes qui font tenir `n` élèves dans la place donnée.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Fit {
-    cols: usize,
-    size: Vec2,
+pub struct Fit {
+    pub cols: usize,
+    pub size: Vec2,
     /// Place pour le nom de famille sous le prénom.
-    last: bool,
+    pub last: bool,
 }
 
 const SPACE: f32 = 5.0;
 
-fn fit(area: Vec2, n: usize) -> Fit {
+pub fn fit(area: Vec2, n: usize) -> Fit {
     let make = |cols: usize, last: bool| {
         let w = (((area.x + SPACE) / cols as f32) - SPACE).min(104.0);
         Fit { cols, size: vec2(w, w * 0.8 + if last { 30.0 } else { 16.0 }), last }
@@ -168,7 +169,9 @@ impl Doc {
         let level = self.lv().cloned();
         let tags = self.h.get().tags.clone();
         let alerts = level.as_ref().map_or(vec![], |l| l.alerts(l.scenario(), &tags, self.h.get().threshold));
-        self.top(ui, top, alerts.len());
+        if self.stage.is_none() {
+            self.top(ui, top, alerts.len());
+        }
         let under = Rect::from_min_max(pos2(all.left(), top.bottom() + GAP), all.max);
         let Some(level) = level else {
             let r = Rect::from_center_size(under.center(), vec2(460.0, 190.0));
@@ -210,6 +213,13 @@ impl Doc {
             }
         }
 
+        self.aim = None;
+        if self.stage.is_some() {
+            self.stage_view(ui, &level, &stats, &alerts, &tags, &mut acts);
+            self.finish(ui, &level, &tags, dropped.is_some(), acts);
+            return;
+        }
+
         // Colonne de droite, redimensionnable.
         let max = (all.width() * 0.55).max(290.0);
         self.side = self.side.clamp(290.0, max);
@@ -224,21 +234,32 @@ impl Doc {
 
         let side = Rect::from_min_max(pos2(split, under.top()), under.max);
         let pool = level.students.iter().filter(|s| !level.scenario().placement.contains_key(&s.id)).count();
-        let table = self.table_rows(&level, &stats, &alerts, &tags);
-        let room = side.height() - GAP;
-        let card = if self.sel.is_empty() { 74.0 } else { 262.0 };
-        let need = card + if table.is_empty() { 0.0 } else { 44.0 + table.len() as f32 * 27.0 };
+        let hide = self.hide_tags || level.scenario().placement.is_empty();
+        let table = if hide { vec![] } else { preview::rows(&level, &alerts, &tags) };
         let want = if level.students.is_empty() {
             280.0
         } else if self.rows {
             62.0 + pool.max(1) as f32 * 47.0
+        } else if pool == 0 {
+            82.0
         } else {
             let cols = ((side.width() - 23.0) / 71.0).floor().max(1.0) as usize;
-            64.0 + pool.div_ceil(cols).max(1) as f32 * 92.0
+            64.0 + pool.div_ceil(cols) as f32 * 92.0
         };
-        let pool_h = want.min((room - need).max(room * 0.42)).min(room);
+        // Le tableau garde toujours sa place : c'est lui qu'on regarde en déplaçant un élève.
+        // Quand la hauteur manque, il se resserre, puis la réserve, puis la fiche défile.
+        let room = side.height() - GAP - if table.is_empty() { 0.0 } else { GAP };
+        let tall = |row: f32| if table.is_empty() { 0.0 } else { 46.0 + table.len() as f32 * row };
+        let card = self.card_h + 24.0;
+        let row_h = ((room - want.min(130.0) - card).min(room * 0.55) - 46.0).max(0.0) / table.len().max(1) as f32;
+        let row_h = row_h.clamp(20.0, 27.0);
+        let table_h = tall(row_h).min(room * 0.55);
+        let least = want.min(130.0);
+        let pool_h = want.min((room - table_h - card).max(least)).min(room - table_h);
         let reserve = Rect::from_min_size(side.min, vec2(side.width(), pool_h));
-        let file = Rect::from_min_max(pos2(side.left(), reserve.bottom() + GAP), side.max);
+        let bottom = side.bottom() - if table.is_empty() { 0.0 } else { table_h + GAP };
+        let file = Rect::from_min_max(pos2(side.left(), reserve.bottom() + GAP), pos2(side.right(), bottom));
+        let compare = Rect::from_min_max(pos2(side.left(), side.bottom() - table_h), side.max);
 
         // La grille de classes qui donne les plus grandes vignettes.
         let grid = Rect::from_min_max(under.min, pos2(split - GAP, under.bottom()));
@@ -280,11 +301,32 @@ impl Doc {
             });
         });
         self.pane(ui, reserve, &level, None, &stats, &alerts, &tags, hover, &mut acts);
-        self.inspector(ui, file, &level, &tags, &table, hover, &mut acts);
-        if dropped.is_some() {
+        self.inspector(ui, file, &level, &tags, &mut acts);
+        let next = self.effect(&level, &tags);
+        if !table.is_empty() {
+            glass::panel(ui.painter(), compare, 22.0, 0.0);
+            ui.scope_builder(UiBuilder::new().id_salt("tableau").max_rect(compare.shrink2(vec2(16.0, 10.0))), |ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.set_max_width(compare.width() - 34.0);
+                    self.table(ui, &level, &table, next.as_ref().map(|n| &n.rows[..]).filter(|r| !r.is_empty()), row_h, hover);
+                });
+            });
+        }
+        self.finish(ui, &level, &tags, dropped.is_some(), acts);
+    }
+
+    /// Ce que donnerait le déplacement visé en ce moment.
+    fn effect(&self, level: &Level, tags: &[Tag]) -> Option<Preview> {
+        let (ids, class) = self.aim.as_ref()?;
+        preview::preview(level, tags, self.h.get().threshold, ids, *class, self.hide_tags)
+    }
+
+    /// Fin de l'image : carte en main, message, puis actions décidées pendant le dessin.
+    fn finish(&mut self, ui: &mut Ui, level: &Level, tags: &[Tag], dropped: bool, acts: Vec<Act>) {
+        if dropped {
             egui::DragAndDrop::clear_payload(ui.ctx());
         }
-        self.ghost(ui.ctx(), &level);
+        self.ghost(ui.ctx(), level, tags);
         self.toast(ui.ctx());
         for a in acts {
             match a {
@@ -320,7 +362,9 @@ impl Doc {
 
     fn top(&mut self, ui: &mut Ui, r: Rect, alerts: usize) {
         glass::panel(ui.painter(), r, 28.0, 0.0);
+        // Chaque niveau de plus prend de la place dans la barre.
         let wide = r.width();
+        let first = wide - self.h.get().levels.len().saturating_sub(1) as f32 * 58.0;
         ui.scope_builder(UiBuilder::new().id_salt("haut").max_rect(r.shrink2(vec2(10.0, 9.0))), |ui| {
             ui.spacing_mut().interact_size.y = 38.0;
             ui.spacing_mut().button_padding = vec2(14.0, 9.0);
@@ -346,7 +390,7 @@ impl Doc {
                 }
                 if self.lv().is_some() {
                     self.scenario_menu(ui);
-                    if wide > 900.0 {
+                    if first > 900.0 {
                         if ui.button("Dupliquer").on_hover_text("Tester une variante sans perdre celle-ci").clicked() {
                             self.duplicate();
                         }
@@ -355,7 +399,7 @@ impl Doc {
                         }
                     }
                 }
-                if wide > 1180.0 && self.lv().is_some_and(|l| !l.scenario().placement.is_empty()) {
+                if first > 1180.0 && self.lv().is_some_and(|l| !l.scenario().placement.is_empty()) {
                     ui.label(muted(match alerts {
                         _ if self.hide_tags => "Données masquées".to_owned(),
                         0 => "Aucun écart à signaler".into(),
@@ -389,15 +433,21 @@ impl Doc {
                     self.dialog = Some(Dialog::Decisions);
                 }
                 ui.menu_button("Exporter", |ui| self.export_menu(ui));
-                if wide > 900.0 && ui.button("Ajouter une classe").clicked() {
+                if wide > 1130.0 && ui.button("Ajouter une classe").clicked() {
                     self.dialog = self.lv().map(new_class);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let classes = self.lv().is_some_and(|l| !l.classes.is_empty());
+                    if ui.add_enabled(classes, egui::Button::new("Présenter")).on_hover_text("Une ou deux classes en grand et en plein écran, données masquées").clicked() {
+                        self.start_stage(&ui.ctx().clone());
+                    }
                     if wide > 900.0 {
                         let hide = if self.hide_tags { "Afficher les données" } else { "Masquer les données" };
                         if ui.button(hide).on_hover_text("À masquer avant de projeter l'écran").clicked() {
                             self.toggle_hide();
                         }
+                    }
+                    if wide > 1130.0 {
                         let view = if self.rows { "Voir en photos" } else { "Voir en liste" };
                         if ui.button(view).clicked() {
                             self.rows = !self.rows;
@@ -406,7 +456,7 @@ impl Doc {
                     if !self.hide_tags && !self.h.get().tags.is_empty() {
                         self.filter_menu(ui);
                     }
-                    let w = if wide > 1180.0 { 170.0 } else { 110.0 };
+                    let w = if wide > 1230.0 { 150.0 } else { 100.0 };
                     ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Rechercher").desired_width(w).margin(vec2(14.0, 10.0)).background_color(Color32::from_white_alpha(150)));
                 });
             });
@@ -456,7 +506,7 @@ impl Doc {
         });
     }
 
-    fn toggle_hide(&mut self) {
+    pub(super) fn toggle_hide(&mut self) {
         self.hide_tags = !self.hide_tags;
         self.filter.clear();
     }
@@ -520,6 +570,16 @@ impl Doc {
         if ui.checkbox(&mut self.calm, "Réduire les animations").changed() {
             home::set_calm(self.calm);
         }
+        ui.horizontal(|ui| {
+            ui.label("Taille");
+            let z = ui.ctx().zoom_factor();
+            for (n, by) in [("−", -0.1), ("+", 0.1)] {
+                if ui.button(n).on_hover_text(if by < 0.0 { "Ctrl et −" } else { "Ctrl et +" }).clicked() {
+                    ui.ctx().set_zoom_factor(((z + by) * 10.0).round().clamp(8.0, 20.0) / 10.0);
+                }
+            }
+            ui.label(format!("{:.0} %", z * 100.0));
+        });
         ui.separator();
         if self.saver.is_some() && ui.button("Enregistrer une copie…").clicked() {
             self.pick_copy();
@@ -547,7 +607,7 @@ impl Doc {
         });
     }
 
-    fn save_state(&mut self, ui: &mut Ui) {
+    pub(super) fn save_state(&mut self, ui: &mut Ui) {
         let rev = self.h.revision;
         let Some(s) = &mut self.saver else {
             ui.colored_label(ACCENT, "Exemple fictif").on_hover_text("Rien n'est enregistré");
@@ -575,7 +635,7 @@ impl Doc {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn pane(&mut self, ui: &mut Ui, rect: Rect, level: &Level, class: Option<&ClassDef>, stats: &BTreeMap<Id, Stats>, alerts: &[Alert], tags: &[Tag], hover: Option<Focus>, acts: &mut Vec<Act>) {
+    pub(super) fn pane(&mut self, ui: &mut Ui, rect: Rect, level: &Level, class: Option<&ClassDef>, stats: &BTreeMap<Id, Stats>, alerts: &[Alert], tags: &[Tag], hover: Option<Focus>, acts: &mut Vec<Act>) {
         let cid = class.map(|c| c.id);
         let place = &level.scenario().placement;
         let ctx = ui.ctx().clone();
@@ -588,6 +648,7 @@ impl Doc {
             && rect.intersect(ui.clip_rect()).contains(p)
         {
             hot = true;
+            self.aim = Some((d.0.clone(), cid));
             if let Some(c) = cid
                 && !self.hide_tags
             {
@@ -616,6 +677,7 @@ impl Doc {
         let mine: Vec<&Student> = level.students.iter().filter(|s| place.get(&s.id).copied() == cid).collect();
         let p = ui.painter().clone();
         let (left, right) = (rect.left() + 16.0, rect.right() - 16.0);
+        let bar = class.is_some() && !self.hide_tags && level.students.iter().any(|s| s.grade.is_some());
 
         // En-tête : nom (cliquable), effectif, puis ce qu'il faut regarder.
         let name = line(&p, class.map_or("À placer", |c| &c.name), bold(22.0), INK, rect.width() * 0.42);
@@ -628,19 +690,22 @@ impl Doc {
         let free = count_at.x + count.size().x + 10.0;
         p.galley(count_at, count, INK);
         if let Some(c) = class {
+            let staged = self.stage.is_some();
             let r = ui.interact(name_at.expand(4.0), EId::unique(("nom", c.id)), Sense::click());
-            if r.hovered() {
+            if r.hovered() && !staged {
                 p.hline(name_at.x_range(), name_at.bottom(), Stroke::new(1.5, INK));
             }
-            let r = r.on_hover_cursor(CursorIcon::PointingHand).on_hover_ui(|ui| {
-                ui.label(strong("Cliquez pour modifier la classe"));
+            let r = r.on_hover_cursor(if staged { CursorIcon::Default } else { CursorIcon::PointingHand }).on_hover_ui(|ui| {
+                if !staged {
+                    ui.label(strong("Cliquez pour modifier la classe"));
+                }
                 let mut from: BTreeMap<&str, usize> = BTreeMap::new();
                 mine.iter().for_each(|s| *from.entry(&s.origin).or_default() += 1);
                 for (o, n) in from {
                     ui.label(format!("{} : {n}", if o.is_empty() { "Origine non renseignée".into() } else { format!("Venant de {o}") }));
                 }
             });
-            if r.clicked() {
+            if r.clicked() && !staged {
                 acts.push(Act::Open(Dialog::Class { id: Some(c.id), name: c.name.clone(), capacity: c.capacity }));
             }
             let what: Vec<_> = if self.hide_tags { vec![] } else { remarks(level, c.id, alerts, tags) };
@@ -664,12 +729,12 @@ impl Doc {
                 // Tant qu'il reste des élèves à placer, l'absence d'alerte ne prouve rien.
                 self.pill(ui, right, rect.top() + 13.0, right - free, "Équilibrée", Color32::from_white_alpha(190), GOOD, ("ok", c.id));
             }
-            if !self.hide_tags && level.students.iter().any(|s| s.grade.is_some()) {
+            if bar {
                 self.grade_bar(ui, Rect::from_min_max(pos2(right - (rect.width() - 32.0).min(230.0), rect.top() + 42.0), pos2(right, rect.top() + 64.0)), c.id, &stats[&c.id]);
             }
         }
 
-        let inner = Rect::from_min_max(rect.min + vec2(14.0, if class.is_some() { 72.0 } else { 48.0 }), rect.max - vec2(9.0, 12.0));
+        let inner = Rect::from_min_max(rect.min + vec2(14.0, if bar { 72.0 } else { 50.0 }), rect.max - vec2(9.0, 12.0));
         let mut ui = ui.new_child(UiBuilder::new().id_salt(("col", cid)).max_rect(inner));
         let ui = &mut ui;
         if level.students.is_empty() && class.is_none() {
@@ -836,14 +901,15 @@ impl Doc {
         if ui.input(|i| i.pointer.press_origin()).is_none_or(|p| to.contains(p)) {
             resp.dnd_set_drag_payload(Dragged(group()));
         }
-        if resp.double_clicked() {
+        let staged = self.stage.is_some();
+        if resp.double_clicked() && !staged {
             acts.push(Act::Open(Dialog::Student { draft: Box::new(s.clone()), new_tag: String::new() }));
         } else if resp.clicked() {
             acts.push(Act::Click(s.id, order.to_vec()));
         }
         resp.context_menu(|ui| {
             let ids = group();
-            if ids.len() == 1 && ui.button("Ouvrir la fiche").clicked() {
+            if ids.len() == 1 && !staged && ui.button("Ouvrir la fiche").clicked() {
                 acts.push(Act::Open(Dialog::Student { draft: Box::new(s.clone()), new_tag: String::new() }));
             }
             for c in &level.classes {
@@ -854,9 +920,11 @@ impl Doc {
             if ui.button("Vers « À placer »").clicked() {
                 acts.push(Act::Move(ids.clone(), None));
             }
-            ui.separator();
-            if ui.button("Supprimer du niveau…").clicked() {
-                acts.push(Act::Remove(ids));
+            if !staged {
+                ui.separator();
+                if ui.button("Supprimer du niveau…").clicked() {
+                    acts.push(Act::Remove(ids));
+                }
             }
         });
 
@@ -967,58 +1035,19 @@ impl Doc {
         });
     }
 
-    /// Lignes du tableau comparatif : critère, couleur, puis par classe l'effectif et l'écart.
-    fn table_rows(&self, level: &Level, stats: &BTreeMap<Id, Stats>, alerts: &[Alert], tags: &[Tag]) -> Vec<Row> {
-        if self.hide_tags || level.scenario().placement.is_empty() {
-            return vec![];
-        }
-        let row = |name: String, color: Color32, focus: Option<Focus>, count: &dyn Fn(Id, &Stats) -> usize, gap: &dyn Fn(&Alert) -> Option<i32>| Row {
-            name,
-            color,
-            focus,
-            cells: level.classes.iter().map(|c| (count(c.id, &stats[&c.id]), alerts.iter().filter(|a| a.class() == Some(c.id)).find_map(gap))).collect(),
-        };
-        let mut v = vec![];
-        if level.students.iter().any(|s| s.gender.is_some()) {
-            v.push(row("Filles".into(), Color32::TRANSPARENT, None, &|_, s| s.f, &|a| if let Alert::Girls { gap, .. } = a { Some(*gap) } else { None }));
-        }
-        if level.students.iter().any(|s| s.grade.is_some()) {
-            for (i, name) in GRADES.iter().enumerate() {
-                let g = i as u8 + 1;
-                v.push(row((*name).into(), RAMP[i].0, Some(Focus::Grade(g)), &|_, s| s.grades[i], &|a| match a {
-                    Alert::Grade { grade, gap, .. } if *grade == g => Some(*gap),
-                    _ => None,
-                }));
-            }
-        }
-        if level.students.iter().any(|s| needs(s, tags) >= CUMUL) {
-            v.push(row("Besoins cumulés".into(), Color32::TRANSPARENT, Some(Focus::Cumul), &|_, s| s.cumul, &|a| if let Alert::Cumul { gap, .. } = a { Some(*gap) } else { None }));
-        }
-        if alerts.iter().any(|a| matches!(a, Alert::Alone { .. })) {
-            let n = |c: Id| alerts.iter().filter(|a| matches!(a, Alert::Alone { class, .. } if *class == c)).count();
-            v.push(row("Élèves isolés".into(), ALERT, Some(Focus::Alone), &|c, _| n(c), &|a| matches!(a, Alert::Alone { .. }).then_some(0)));
-        }
-        for t in tags.iter().filter(|t| level.students.iter().any(|s| s.tags.contains(&t.id))) {
-            v.push(row(t.name.clone(), rgb(t.color), Some(Focus::Tag(t.id)), &|_, s| s.tags.get(&t.id).copied().unwrap_or(0), &|a| match a {
-                Alert::Tag { tag, gap, .. } if *tag == t.id => Some(*gap),
-                _ => None,
-            }));
-        }
-        v
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn inspector(&mut self, ui: &mut Ui, rect: Rect, level: &Level, tags: &[Tag], table: &[Row], hover: Option<Focus>, acts: &mut Vec<Act>) {
+    fn inspector(&mut self, ui: &mut Ui, rect: Rect, level: &Level, tags: &[Tag], acts: &mut Vec<Act>) {
         glass::panel(ui.painter(), rect, 22.0, 0.0);
-        ui.scope_builder(UiBuilder::new().id_salt("fiche").max_rect(rect.shrink2(vec2(16.0, 14.0))), |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.scope_builder(UiBuilder::new().id_salt("fiche").max_rect(rect.shrink2(vec2(16.0, 12.0))), |ui| {
+            let out = egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(rect.width() - 34.0);
                 self.selection(ui, level, tags, acts);
-                if !table.is_empty() {
-                    ui.add_space(8.0);
-                    self.table(ui, level, table, hover);
-                }
+                ui.min_rect().height()
             });
+            // Hauteur utile, pour répartir la colonne à l'image suivante.
+            if (out.inner - self.card_h).abs() > 0.5 {
+                self.card_h = out.inner;
+                ui.ctx().request_repaint();
+            }
         });
     }
 
@@ -1027,19 +1056,22 @@ impl Doc {
         let place = &level.scenario().placement;
         match ids[..] {
             [] => {
-                ui.label(muted("Cliquez sur un élève pour le voir de près. Ctrl+clic ou Maj+clic pour en choisir plusieurs."));
+                ui.label(muted("Cliquez sur un élève pour ses tags et ses actions. Ctrl+clic pour en choisir plusieurs."));
                 return;
             }
             [id] => {
                 let Some(s) = level.student(id) else { return };
                 ui.horizontal_top(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(62.0, 72.0), Sense::hover());
-                    self.portrait(&ui.painter().clone(), r, s, CornerRadius::same(16));
+                    let (r, _) = ui.allocate_exact_size(vec2(54.0, 62.0), Sense::hover());
+                    self.portrait(&ui.painter().clone(), r, s, CornerRadius::same(14));
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.label(RichText::new(s.name()).font(bold(18.0)));
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(egui::Label::new(RichText::new(s.name()).font(bold(17.0))).truncate());
                         if !s.origin.is_empty() {
                             ui.label(muted(format!("Vient de {}", s.origin)));
+                        }
+                        if !self.hide_tags {
+                            self.grades(ui, level, &ids);
                         }
                     });
                 });
@@ -1048,20 +1080,39 @@ impl Doc {
                 ui.label(RichText::new(format!("{} élèves choisis", ids.len())).font(bold(18.0)));
                 let names: Vec<String> = ids.iter().filter_map(|i| Some(short_name(level.student(*i)?, &self.twins))).collect();
                 ui.add(egui::Label::new(muted(names.join(", "))).truncate());
+                if !self.hide_tags {
+                    self.grades(ui, level, &ids);
+                }
             }
         }
         if !self.hide_tags {
             self.quick_marks(ui, level, tags, &ids);
         }
         // Où sont-ils, où les mettre.
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        ui.spacing_mut().button_padding = vec2(9.0, 5.0);
         let targets: Vec<(Option<Id>, &str)> = level.classes.iter().map(|c| (Some(c.id), c.name.as_str())).chain([(None, "À placer")]).collect();
         ui.horizontal_wrapped(|ui| {
             for (c, name) in targets {
                 let here = ids.iter().all(|i| place.get(i).copied() == c);
                 let text = RichText::new(name).font(bold(14.0)).color(if here { Color32::WHITE } else { INK });
-                let b = egui::Button::new(text).min_size(vec2(52.0, 34.0));
-                if ui.add(if here { b.fill(INK) } else { b }).clicked() && !here {
+                let b = egui::Button::new(text).min_size(vec2(44.0, 30.0));
+                let r = ui.add(if here { b.fill(INK) } else { b });
+                if r.hovered() && !here {
+                    self.aim = Some((ids.clone(), c));
+                    if let Some(e) = self.effect(level, tags) {
+                        // Au-dessus du bouton : le tableau, dessous, montre le même effet.
+                        let mut tip = egui::Tooltip::for_enabled(&r);
+                        tip.popup = tip.popup.align(egui::RectAlign::TOP).align_alternatives(&[egui::RectAlign::LEFT]);
+                        tip.show(|ui| {
+                            ui.label(strong(e.head));
+                            for (tone, text) in e.lines {
+                                ui.colored_label(ink(tone), text);
+                            }
+                        });
+                    }
+                }
+                if r.clicked() && !here {
                     acts.push(Act::Move(ids.clone(), c));
                 }
             }
@@ -1100,11 +1151,12 @@ impl Doc {
         });
     }
 
-    /// Maîtrise et tags à portée de clic, pour un ou plusieurs élèves.
+    /// Tags à portée de clic, pour un ou plusieurs élèves.
     fn quick_marks(&mut self, ui: &mut Ui, level: &Level, tags: &[Tag], ids: &[Id]) {
         let chosen: Vec<&Student> = ids.iter().filter_map(|i| level.student(*i)).collect();
-        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-        ui.spacing_mut().button_padding = vec2(10.0, 4.0);
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        ui.spacing_mut().button_padding = vec2(9.0, 3.0);
+        ui.spacing_mut().interact_size.y = 24.0;
         ui.horizontal_wrapped(|ui| {
             for t in tags {
                 let all = chosen.iter().all(|s| s.tags.contains(&t.id));
@@ -1120,10 +1172,18 @@ impl Doc {
                     });
                 }
             }
-            if ui.button(RichText::new(if tags.is_empty() { "Créer des tags" } else { "+" }).font(bold(13.0))).on_hover_text("Créer ou modifier les tags").clicked() {
+            if tags.is_empty() && ui.button(RichText::new("Créer des tags").font(bold(13.0))).clicked() {
                 self.dialog = Some(Dialog::Tags(tags.to_vec(), String::new()));
             }
         });
+        ui.add_space(2.0);
+    }
+
+    fn grades(&mut self, ui: &mut Ui, level: &Level, ids: &[Id]) {
+        let chosen: Vec<&Student> = ids.iter().filter_map(|i| level.student(*i)).collect();
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding = vec2(6.0, 3.0);
+        ui.spacing_mut().interact_size.y = 24.0;
         ui.horizontal(|ui| {
             ui.label("Maîtrise");
             for (i, name) in GRADES.iter().enumerate() {
@@ -1131,17 +1191,17 @@ impl Doc {
                 let all = chosen.iter().all(|s| s.grade == Some(g));
                 let (fill, ink) = RAMP[i];
                 let text = RichText::new(g.to_string()).font(bold(14.0)).color(if all { ink } else { INK });
-                let b = egui::Button::new(text).min_size(vec2(36.0, 26.0)).fill(if all { fill } else { Color32::from_white_alpha(170) }).stroke(Stroke::new(1.5, fill));
+                let b = egui::Button::new(text).min_size(vec2(32.0, 24.0)).fill(if all { fill } else { Color32::from_white_alpha(170) }).stroke(Stroke::new(1.5, fill));
                 if ui.add(b).on_hover_text(format!("{name} (touche {g} ; 0 pour effacer)")).clicked() {
                     self.grade(if all { None } else { Some(g) });
                 }
             }
         });
-        ui.add_space(4.0);
     }
 
     /// Même critère sur une ligne : on compare les classes d'un regard horizontal.
-    fn table(&mut self, ui: &mut Ui, level: &Level, rows: &[Row], hover: Option<Focus>) {
+    /// Avec `next`, montre les effectifs tels qu'ils seraient après le déplacement visé.
+    fn table(&mut self, ui: &mut Ui, level: &Level, rows: &[Row], next: Option<&[Row]>, row_h: f32, hover: Option<Focus>) {
         let w = ui.available_width();
         let n = level.classes.len().max(1) as f32;
         let cell = ((w - 118.0) / n).clamp(20.0, 40.0);
@@ -1151,13 +1211,13 @@ impl Doc {
         let names: Vec<&str> = level.classes.iter().map(|c| c.name.strip_prefix(level.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(&c.name)).collect();
         let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
         let p = ui.painter().clone();
-        p.text(r.left_center(), Align2::LEFT_CENTER, "Par classe", bold(14.0), INK);
+        p.text(r.left_center(), Align2::LEFT_CENTER, if next.is_some() { "Aperçu" } else { "Par classe" }, bold(14.0), INK);
         for (i, name) in names.iter().enumerate() {
             let g = line(&p, name, bold(14.0), INK, cell - 2.0);
             p.galley(pos2(r.left() + first + (i as f32 + 0.5) * cell - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, INK);
         }
         for (k, row) in rows.iter().enumerate() {
-            let (r, _) = ui.allocate_exact_size(vec2(w, 27.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
             let resp = ui.interact(r, EId::unique(("ligne", k)), Sense::hover());
             if row.focus.is_some() && (resp.hovered() || hover == row.focus) {
                 p.rect_filled(r.expand2(vec2(6.0, 0.0)), 8.0, Color32::from_white_alpha(170));
@@ -1173,13 +1233,23 @@ impl Doc {
             }
             let g = line(&p, &row.name, regular(14.0), INK, r.left() + first - x - 4.0);
             p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, INK);
-            for (i, (n, gap)) in row.cells.iter().enumerate() {
+            for (i, was) in row.cells.iter().enumerate() {
+                let now: Cell = next.and_then(|n| n.get(k)).map_or(*was, |r| r.cells[i]);
                 let c = pos2(r.left() + first + (i as f32 + 0.5) * cell, r.center().y);
-                if gap.is_some() {
-                    p.rect_filled(Rect::from_center_size(c, vec2(cell.min(28.0) - 2.0, 21.0)), 8.0, ALERT);
+                let b = Rect::from_center_size(c, vec2(cell.min(28.0) - 2.0, 20.0));
+                let (tone, _) = preview::verdict(*was, now, row.focus);
+                let changed = now.0 != was.0 || tone != Tone::Plain;
+                // Une case qui change est cerclée ; le rouge et le vert disent dans quel sens.
+                let fill = if now.1.is_some() { Some(ALERT) } else if changed { Some(if tone == Tone::Good { GOOD } else { Color32::WHITE }) } else { None };
+                if let Some(f) = fill {
+                    p.rect_filled(b, 8.0, f);
                 }
-                let (font, ink) = if gap.is_some() { (bold(14.0), Color32::WHITE) } else { (regular(14.0), INK) };
-                p.text(c, Align2::CENTER_CENTER, n, font, ink);
+                if changed {
+                    p.rect_stroke(b, 8.0, Stroke::new(2.0, INK), StrokeKind::Outside);
+                }
+                let white = fill.is_some_and(|f| f != Color32::WHITE);
+                let (font, ink) = (if fill.is_some() { bold(14.0) } else { regular(14.0) }, if white { Color32::WHITE } else { INK });
+                p.text(c, Align2::CENTER_CENTER, now.0, font, ink);
             }
             let gaps: Vec<String> = level.classes.iter().zip(&row.cells).filter_map(|(c, x)| Some((c, x.1.filter(|g| *g != 0)?))).map(|(c, g)| format!("{} : environ {}", c.name, signed(g))).collect();
             resp.on_hover_text(if gaps.is_empty() { row.name.clone() } else { format!("{}, par rapport à une répartition égale\n{}", row.name, gaps.join("\n")) });
@@ -1187,10 +1257,12 @@ impl Doc {
     }
 
     /// Les cartes suivent le pointeur pendant le glissement.
-    fn ghost(&mut self, ctx: &egui::Context, level: &Level) {
+    fn ghost(&mut self, ctx: &egui::Context, level: &Level, tags: &[Tag]) {
         let Some(d) = egui::DragAndDrop::payload::<Dragged>(ctx) else { return };
         let (Some(at), Some(s)) = (ctx.pointer_latest_pos(), d.0.first().and_then(|i| level.student(*i))) else { return };
         ctx.set_cursor_icon(CursorIcon::Grabbing);
+        // Au-dessus des pastilles de classe, la carte descend pour ne pas cacher sa cible.
+        let at = if self.stage.is_some() && at.y < EDGE + 46.0 { pos2(at.x, EDGE + 90.0) } else { at };
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, EId::unique("fantome")));
         let grow = 0.85 + 0.15 * ctx.animate_bool_with_time(EId::unique(("prise", s.id)), true, self.time(0.2));
         let r = Rect::from_center_size(at, vec2(82.0, 66.0) * grow);
@@ -1205,10 +1277,34 @@ impl Doc {
         self.portrait(&p, r, s, CornerRadius::same(14));
         p.rect_stroke(r, 14.0, Stroke::new(2.5, Color32::WHITE), StrokeKind::Outside);
         let text = if d.0.len() > 1 { format!("{} élèves", d.0.len()) } else { short_name(s, &self.twins) };
-        let g = line(&p, &text, bold(14.0), Color32::WHITE, 160.0);
-        let b = Rect::from_center_size(pos2(r.center().x, r.bottom() + 15.0), g.size() + vec2(18.0, 6.0));
-        p.rect_filled(b, 12.0, INK);
-        p.galley(b.center() - g.size() / 2.0, g, INK);
+        let Some(e) = self.effect(level, tags) else {
+            let g = line(&p, &text, bold(14.0), Color32::WHITE, 160.0);
+            let b = Rect::from_center_size(pos2(r.center().x, r.bottom() + 15.0), g.size() + vec2(18.0, 6.0));
+            p.rect_filled(b, 12.0, INK);
+            p.galley(b.center() - g.size() / 2.0, g, INK);
+            return;
+        };
+        // L'effet du déplacement, là où se porte déjà le regard.
+        let screen = ctx.content_rect().shrink(8.0);
+        let most = (screen.width() - 40.0).min(330.0);
+        let mut text = vec![line(&p, &format!("{text} vers {}", e.head), bold(15.0), INK, most)];
+        text.extend(e.lines.iter().map(|(tone, t)| line(&p, t, if *tone == Tone::Plain { regular(13.5) } else { bold(13.5) }, ink(*tone), most - 14.0)));
+        let w = text.iter().enumerate().map(|(i, g)| g.size().x + if i > 0 { 14.0 } else { 0.0 }).fold(0.0, f32::max) + 24.0;
+        let h = text.iter().map(|g| g.size().y + 3.0).sum::<f32>() + 13.0;
+        let y = if r.bottom() + 8.0 + h <= screen.bottom() { r.bottom() + 8.0 } else { r.top() - 14.0 - h };
+        let x = (r.center().x - w / 2.0).clamp(screen.left(), (screen.right() - w).max(screen.left()));
+        let b = Rect::from_min_size(pos2(x, y.max(screen.top())), vec2(w, h));
+        p.add(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: tint(110) }.as_shape(b, 14.0));
+        p.rect_filled(b, 14.0, Color32::from_white_alpha(248));
+        let mut at = b.min + vec2(12.0, 8.0);
+        for (i, g) in text.into_iter().enumerate() {
+            let h = g.size().y;
+            if i > 0 {
+                p.circle_filled(at + vec2(4.0, h / 2.0), 3.5, ink(e.lines[i - 1].0));
+            }
+            p.galley(at + vec2(if i > 0 { 14.0 } else { 0.0 }, 0.0), g, INK);
+            at.y += h + 3.0;
+        }
     }
 
     pub fn pick_photo_for(&self, id: Id) {
@@ -1222,11 +1318,12 @@ impl Doc {
     }
 }
 
-struct Row {
-    name: String,
-    color: Color32,
-    focus: Option<Focus>,
-    cells: Vec<(usize, Option<i32>)>,
+fn ink(t: Tone) -> Color32 {
+    match t {
+        Tone::Bad => ALERT,
+        Tone::Good => GOOD,
+        Tone::Plain => INK,
+    }
 }
 
 fn new_class(level: &Level) -> Dialog {

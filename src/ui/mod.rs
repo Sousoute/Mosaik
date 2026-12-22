@@ -2,6 +2,8 @@ mod board;
 mod dialogs;
 mod glass;
 mod home;
+mod preview;
+mod stage;
 mod theme;
 
 use crate::history::History;
@@ -79,6 +81,11 @@ pub struct Doc {
     hide_tags: bool,
     rows: bool,
     side: f32,
+    /// Hauteur de la fiche à l'image précédente.
+    card_h: f32,
+    /// Déplacement visé en ce moment : élèves, classe d'arrivée.
+    aim: Option<(Vec<Id>, Option<Id>)>,
+    stage: Option<stage::Stage>,
     calm: bool,
     twins: BTreeSet<Id>,
     glides: HashMap<Id, board::Glide>,
@@ -119,7 +126,10 @@ impl App {
             filter: Default::default(),
             hide_tags: false,
             rows: false,
-            side: 312.0,
+            side: 330.0,
+            card_h: 40.0,
+            aim: None,
+            stage: None,
             calm: home::calm(),
             twins: Default::default(),
             glides: Default::default(),
@@ -424,8 +434,13 @@ impl Doc {
                 self.h.undo();
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                // Un premier Échap lâche ce que l'on tient, le suivant quitte la présentation.
+                let busy = !self.sel.is_empty() || egui::DragAndDrop::has_any_payload(&ctx);
                 self.sel.clear();
                 egui::DragAndDrop::clear_payload(&ctx);
+                if !busy {
+                    self.stop_stage(&ctx);
+                }
             }
             if !self.hide_tags && !self.sel.is_empty() {
                 // Touche physique : sur un clavier français, « 1 » s'écrit « & » sans Maj.
