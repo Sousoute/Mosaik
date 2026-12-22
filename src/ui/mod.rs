@@ -3,6 +3,7 @@ mod dialogs;
 mod glass;
 mod home;
 mod preview;
+mod splash;
 mod stage;
 mod theme;
 
@@ -67,6 +68,7 @@ pub struct App {
     doc: Option<Doc>,
     jobs: Jobs,
     rx: Receiver<Msg>,
+    splash: Option<splash::Splash>,
 }
 
 pub struct Doc {
@@ -111,7 +113,8 @@ impl App {
         if let Some(p) = arg {
             if p.exists() { home.ask_open(p) } else { home.ask_new(p) }
         }
-        Self { home, doc: None, jobs: Jobs { tx, ctx: cc.egui_ctx.clone() }, rx }
+        let splash = if home::calm() { None } else { splash::Splash::new(&cc.egui_ctx) };
+        Self { home, doc: None, jobs: Jobs { tx, ctx: cc.egui_ctx.clone() }, rx, splash }
     }
 
     fn enter(&mut self, p: Project, vault: Option<Vault>) {
@@ -166,8 +169,8 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+impl App {
+    fn screen(&mut self, ui: &mut egui::Ui) {
         while let Ok(m) = self.rx.try_recv() {
             self.receive(m);
         }
@@ -202,6 +205,15 @@ impl eframe::App for App {
             return;
         }
         d.show(ui);
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.screen(ui);
+        if self.splash.as_mut().is_some_and(|s| !s.show(ui.ctx())) {
+            self.splash = None;
+        }
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {

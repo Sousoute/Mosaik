@@ -25,9 +25,19 @@ fn color_at(u: f32, v: f32) -> [u8; 3] {
     let (x, y) = (u * COLS as f32, v * ROWS as f32);
     let (i, j) = ((x as usize).min(COLS - 1), (y as usize).min(ROWS - 1));
     let (x, y) = (x - i as f32, y - j as f32);
-    let (back, shape, triangle) = tile(i, j);
+    drawn(tile(i, j), x, y)
+}
+
+fn drawn((back, shape, triangle): ([u8; 3], [u8; 3], bool), x: f32, y: f32) -> [u8; 3] {
     let inside = if triangle { x + y <= 1.0 } else { x * x + (1.0 - y) * (1.0 - y) <= 1.0 };
     if inside { shape } else { back }
+}
+
+/// Mêmes motifs que le fond, prolongés sans fin : couleur au point (x, y) du carreau (i, j).
+pub fn motif(i: usize, j: usize, x: f32, y: f32) -> [u8; 3] {
+    let k = (i * 5 + j * 3 + (i * j) % 7) % 8;
+    let other = (k + 1 + (i + 2 * j) % 6) % 8;
+    drawn((COLORS[k], COLORS[other], (i + j) % 2 == 1), x, y)
 }
 
 fn blurred() -> ColorImage {
