@@ -87,16 +87,18 @@ impl Splash {
             return false;
         }
         let screen = ctx.content_rect();
+        let id = Id::unique("lancement");
+        // Peint sans passer par la zone ci-dessous : egui la garde invisible à la première image,
+        // et l'accueil apparaîtrait un instant avant l'animation.
+        let p = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, id));
+        p.rect_filled(screen, 0.0, INK.gamma_multiply(veil(t, END)));
+        // Le mot part avant le voile, sinon il se mêle au texte de l'accueil.
+        p.add(self.mesh(screen, t, veil(t, FADE + (END - FADE) * 0.6)));
         // Tant que l'accueil est caché, ses boutons ne doivent pas répondre.
-        let area = egui::Area::new(Id::unique("lancement")).order(Order::Tooltip).fixed_pos(screen.min).constrain(false).interactable(t < FADE);
-        area.show(ctx, |ui| {
-            if t < FADE {
-                ui.allocate_rect(screen, Sense::click());
-            }
-            ui.painter().rect_filled(screen, 0.0, INK.gamma_multiply(veil(t, END)));
-            // Le mot part avant le voile, sinon il se mêle au texte de l'accueil.
-            ui.painter().add(self.mesh(screen, t, veil(t, FADE + (END - FADE) * 0.6)));
-        });
+        if t < FADE {
+            let area = egui::Area::new(id).order(Order::Tooltip).fixed_pos(screen.min).constrain(false).fade_in(false);
+            area.show(ctx, |ui| ui.allocate_rect(screen, Sense::click()));
+        }
         ctx.request_repaint();
         true
     }
@@ -145,6 +147,19 @@ mod tests {
         assert_eq!(trip(FADE - 0.2, 1.0, 1.0), 1.0);
         assert_eq!((veil(FADE, END), veil(END, END)), (1.0, 0.0));
         assert_eq!(trip(0.0, 0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn l_accueil_est_cache_des_la_premiere_image() {
+        let ctx = egui::Context::default();
+        let mut splash = Splash::new(&ctx).unwrap();
+        for frame in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| assert!(splash.show(ui.ctx())));
+            out.textures_delta.clear();
+            let screen = ctx.content_rect();
+            let hidden = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == INK && r.rect.contains_rect(screen)));
+            assert!(hidden, "image {frame}");
+        }
     }
 
     #[test]
