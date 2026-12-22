@@ -13,11 +13,11 @@ S'il ne démarre pas faute de FUSE : `./Mosaik-<version>-x86_64.AppImage --appim
 
 ## En bref
 1. Créer un fichier, choisir un mot de passe. **Il n'existe aucun moyen de le retrouver.**
-2. Créer un niveau, puis *Menu > Importer* les trombinoscopes Pronote : un PDF par classe, imprimé depuis le navigateur. À défaut, une liste CSV ou copiée-collée et un dossier de photos.
+2. Créer un niveau, puis *Importer* les trombinoscopes Pronote : un PDF par classe, imprimé depuis le navigateur. À défaut, une liste CSV ou copiée-collée et un dossier de photos.
 3. Glisser les cartes. Ctrl+clic ou Maj+clic pour en déplacer plusieurs ; double-clic pour la fiche. Survoler une ligne du tableau *Par classe* fait ressortir les élèves concernés.
-4. Renseigner la maîtrise : sélectionner des élèves, puis touches 1 à 4 (0 pour effacer).
-5. *Proposer* pour obtenir trois répartitions de départ, puis, dans le menu du scénario, *Dupliquer* pour tester une variante et *Comparer* pour départager.
-6. *Menu > Exporter > Imprimer les classes* : un PDF avec photos, sans tags ni remarques.
+4. Renseigner la maîtrise : sélectionner des élèves, puis touches 1 à 4 (0 pour effacer). Les tags se posent d'un clic, dans la fiche à droite.
+5. *Proposer* pour obtenir trois répartitions de départ, puis, *Dupliquer* pour tester une variante et *Comparer* pour départager.
+6. *Exporter > Imprimer les classes* : un PDF avec photos, sans tags ni remarques.
 
 Les photos sont associées d'après leur nom de fichier (`DURAND Léa.jpg`, `lea_durand.png`…). En cas de doute, l'app ne choisit pas et le signale.
 L'état du fichier à sa dernière ouverture est conservé à côté, en `.repart.bak` : pour y revenir, retirer `.bak`.

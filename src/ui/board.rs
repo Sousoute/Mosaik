@@ -164,7 +164,7 @@ fn remarks(level: &Level, class: Id, alerts: &[Alert], tags: &[Tag]) -> Vec<(Str
 impl Doc {
     pub fn board(&mut self, ui: &mut Ui) {
         let all = ui.ctx().content_rect().shrink(EDGE);
-        let top = Rect::from_min_size(all.min, vec2(all.width(), 56.0));
+        let top = Rect::from_min_size(all.min, vec2(all.width(), if self.lv().is_some() { 98.0 } else { 56.0 }));
         let level = self.lv().cloned();
         let tags = self.h.get().tags.clone();
         let alerts = level.as_ref().map_or(vec![], |l| l.alerts(l.scenario(), &tags, self.h.get().threshold));
@@ -332,7 +332,9 @@ impl Doc {
             v.inactive.weak_bg_fill = Color32::from_white_alpha(150);
             v.hovered.weak_bg_fill = Color32::WHITE;
             v.open.weak_bg_fill = Color32::WHITE;
-            ui.horizontal_centered(|ui| {
+            // Rangée du haut : où l'on est. Rangée du bas : ce que l'on fait.
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 37.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 for i in 0..self.h.get().levels.len() {
                     let on = i == self.level;
                     let name = RichText::new(&self.h.get().levels[i].name).font(bold(18.0)).color(if on { Color32::WHITE } else { INK });
@@ -344,6 +346,14 @@ impl Doc {
                 }
                 if self.lv().is_some() {
                     self.scenario_menu(ui);
+                    if wide > 900.0 {
+                        if ui.button("Dupliquer").on_hover_text("Tester une variante sans perdre celle-ci").clicked() {
+                            self.duplicate();
+                        }
+                        if ui.button("Comparer").on_hover_text("Comparer, renommer ou supprimer les scénarios").clicked() {
+                            self.dialog = Some(Dialog::Scenarios);
+                        }
+                    }
                 }
                 if wide > 1180.0 && self.lv().is_some_and(|l| !l.scenario().placement.is_empty()) {
                     ui.label(muted(match alerts {
@@ -364,21 +374,85 @@ impl Doc {
                     if ui.add_enabled(self.h.can_undo(), egui::Button::new("Annuler")).on_hover_text("Ctrl+Z").clicked() {
                         self.h.undo();
                     }
-                    if self.lv().is_some() {
-                        let hide = if self.hide_tags { "Afficher les données" } else { "Masquer les données" };
-                        if wide > 1000.0 && ui.button(hide).on_hover_text("À masquer avant de projeter l'écran").clicked() {
-                            self.toggle_hide();
-                        }
-                        if !self.hide_tags && !self.h.get().tags.is_empty() {
-                            self.filter_menu(ui);
-                        }
-                        if wide > 900.0 {
-                            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Rechercher").desired_width(110.0).margin(vec2(14.0, 10.0)).background_color(Color32::from_white_alpha(150)));
-                        }
-                    }
                     self.save_state(ui);
                 });
             });
+            if self.lv().is_none() {
+                return;
+            }
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 37.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.menu_button("Importer", |ui| self.import_menu(ui));
+                if !self.hide_tags && ui.button("Tags").on_hover_text("Créer, renommer, colorer les tags").clicked() {
+                    self.dialog = Some(Dialog::Tags(self.h.get().tags.clone(), String::new()));
+                }
+                if !self.hide_tags && ui.button("Décisions").on_hover_text("Élèves verrouillés, liens et motifs").clicked() {
+                    self.dialog = Some(Dialog::Decisions);
+                }
+                ui.menu_button("Exporter", |ui| self.export_menu(ui));
+                if wide > 900.0 && ui.button("Ajouter une classe").clicked() {
+                    self.dialog = self.lv().map(new_class);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if wide > 900.0 {
+                        let hide = if self.hide_tags { "Afficher les données" } else { "Masquer les données" };
+                        if ui.button(hide).on_hover_text("À masquer avant de projeter l'écran").clicked() {
+                            self.toggle_hide();
+                        }
+                        let view = if self.rows { "Voir en photos" } else { "Voir en liste" };
+                        if ui.button(view).clicked() {
+                            self.rows = !self.rows;
+                        }
+                    }
+                    if !self.hide_tags && !self.h.get().tags.is_empty() {
+                        self.filter_menu(ui);
+                    }
+                    let w = if wide > 1180.0 { 170.0 } else { 110.0 };
+                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Rechercher").desired_width(w).margin(vec2(14.0, 10.0)).background_color(Color32::from_white_alpha(150)));
+                });
+            });
+        });
+    }
+
+    fn import_menu(&mut self, ui: &mut Ui) {
+        if ui.button("Trombinoscope Pronote (PDF)…").clicked() {
+            self.pick_trombis();
+        }
+        if ui.button("Liste Pronote (fichier CSV)…").clicked() {
+            self.pick_list();
+        }
+        if ui.button("Coller une liste…").clicked() {
+            self.dialog = Some(Dialog::Paste(String::new()));
+        }
+        if ui.button("Photos (dossier)…").clicked() {
+            self.pick_photos();
+        }
+        if ui.button("Ajouter un élève…").clicked() {
+            self.dialog = Some(Dialog::Student { draft: Default::default(), new_tag: String::new() });
+        }
+    }
+
+    fn export_menu(&mut self, ui: &mut Ui) {
+        if ui.button("Imprimer les classes, avec photos (PDF)…").on_hover_text("Sans tags, maîtrise, liens ni motifs").clicked() {
+            self.print();
+        }
+        if ui.button("Classes, sans les tags (CSV)…").clicked() {
+            self.export(false);
+        }
+        if ui.button("Classes, avec les tags (CSV)…").clicked() {
+            self.export(true);
+        }
+    }
+
+    fn duplicate(&mut self) {
+        self.edit_level(|l| {
+            let mut s = l.scenario().clone();
+            let mut n = l.scenarios.len() + 1;
+            while l.scenarios.iter().any(|x| x.name == format!("Scénario {n}")) {
+                n += 1;
+            }
+            s.name = format!("Scénario {n}");
+            l.scenarios.push(s);
+            l.active = l.scenarios.len() - 1;
         });
     }
 
@@ -412,17 +486,8 @@ impl Doc {
                 }
             }
             ui.separator();
-            if ui.button("Dupliquer").on_hover_text("Tester une variante sans perdre celle-ci").clicked() {
-                self.edit_level(|l| {
-                    let mut s = l.scenario().clone();
-                    let mut n = l.scenarios.len() + 1;
-                    while l.scenarios.iter().any(|x| x.name == format!("Scénario {n}")) {
-                        n += 1;
-                    }
-                    s.name = format!("Scénario {n}");
-                    l.scenarios.push(s);
-                    l.active = l.scenarios.len() - 1;
-                });
+            if ui.button("Dupliquer").clicked() {
+                self.duplicate();
             }
             if ui.button("Comparer, renommer, supprimer…").clicked() {
                 self.dialog = Some(Dialog::Scenarios);
@@ -432,48 +497,9 @@ impl Doc {
 
     fn menu(&mut self, ui: &mut Ui) {
         if self.lv().is_some() {
-            // Fenêtre étroite : la recherche ne tient plus dans la barre.
-            if ui.ctx().content_rect().width() <= 932.0 {
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Rechercher").desired_width(180.0));
-            }
-            ui.menu_button("Importer", |ui| {
-                if ui.button("Trombinoscope Pronote (PDF)…").clicked() {
-                    self.pick_trombis();
-                }
-                if ui.button("Liste Pronote (fichier CSV)…").clicked() {
-                    self.pick_list();
-                }
-                if ui.button("Coller une liste…").clicked() {
-                    self.dialog = Some(Dialog::Paste(String::new()));
-                }
-                if ui.button("Photos (dossier)…").clicked() {
-                    self.pick_photos();
-                }
-                if ui.button("Ajouter un élève…").clicked() {
-                    self.dialog = Some(Dialog::Student { draft: Default::default(), new_tag: String::new() });
-                }
-            });
-            ui.menu_button("Exporter", |ui| {
-                if ui.button("Imprimer les classes, avec photos (PDF)…").on_hover_text("Sans tags, maîtrise, liens ni motifs").clicked() {
-                    self.print();
-                }
-                if ui.button("Classes, sans les tags (CSV)…").clicked() {
-                    self.export(false);
-                }
-                if ui.button("Classes, avec les tags (CSV)…").clicked() {
-                    self.export(true);
-                }
-            });
-            if ui.button("Gérer les tags…").clicked() {
-                self.dialog = Some(Dialog::Tags(self.h.get().tags.clone(), String::new()));
-            }
-            if !self.hide_tags && ui.button("Décisions…").on_hover_text("Élèves verrouillés, liens et motifs").clicked() {
-                self.dialog = Some(Dialog::Decisions);
-            }
             if ui.button(if self.hide_tags { "Afficher les données" } else { "Masquer les données" }).clicked() {
                 self.toggle_hide();
             }
-            ui.separator();
             if ui.button("Ajouter une classe…").clicked() {
                 self.dialog = self.lv().map(new_class);
             }
@@ -886,7 +912,18 @@ impl Doc {
                 padlock(&p, c);
             }
             let first = if last { s.first.clone() } else { short_name(s, &self.twins) };
-            let g = line(&p, if first.is_empty() { &s.last } else { &first }, bold(if last { 13.5 } else { 12.0 }), INK, r.width() + 2.0);
+            let font = bold(if last { 13.5 } else { 12.0 });
+            let mut g = line(&p, if first.is_empty() { &s.last } else { &first }, font.clone(), INK, r.width() + 2.0);
+            if !last && g.elided && first != s.first && !s.first.is_empty() {
+                // Homonymes : on coupe le prénom, jamais l'initiale qui les distingue.
+                let end = first.rsplit(' ').next().unwrap_or_default();
+                for n in (1..s.first.chars().count()).rev() {
+                    g = line(&p, &format!("{}… {end}", s.first.chars().take(n).collect::<String>()), font.clone(), INK, r.width() + 2.0);
+                    if !g.elided {
+                        break;
+                    }
+                }
+            }
             p.galley(pos2(r.center().x - g.size().x / 2.0, ph.bottom() + 1.5), g, INK);
             if last && !s.first.is_empty() {
                 let g = line(&p, &s.last, regular(12.0), MUTED, r.width() + 2.0);
@@ -996,23 +1033,13 @@ impl Doc {
             [id] => {
                 let Some(s) = level.student(id) else { return };
                 ui.horizontal_top(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(84.0, 98.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(62.0, 72.0), Sense::hover());
                     self.portrait(&ui.painter().clone(), r, s, CornerRadius::same(16));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(RichText::new(s.name()).font(bold(18.0)));
                         if !s.origin.is_empty() {
                             ui.label(muted(format!("Vient de {}", s.origin)));
-                        }
-                        if !self.hide_tags {
-                            if let Some(g) = s.grade {
-                                ui.label(format!("Maîtrise {}", GRADES[g.clamp(1, 4) as usize - 1].to_lowercase()));
-                            }
-                            let list: Vec<(String, Color32)> = tags.iter().filter(|t| s.tags.contains(&t.id)).map(|t| (t.name.clone(), rgb(t.color))).collect();
-                            if !list.is_empty() {
-                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
-                                chips(ui.painter(), &list, r);
-                            }
                         }
                     });
                 });
@@ -1022,6 +1049,9 @@ impl Doc {
                 let names: Vec<String> = ids.iter().filter_map(|i| Some(short_name(level.student(*i)?, &self.twins))).collect();
                 ui.add(egui::Label::new(muted(names.join(", "))).truncate());
             }
+        }
+        if !self.hide_tags {
+            self.quick_marks(ui, level, tags, &ids);
         }
         // Où sont-ils, où les mettre.
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -1040,34 +1070,6 @@ impl Doc {
                 && let Some(s) = level.student(id)
             {
                 self.dialog = Some(Dialog::Student { draft: Box::new(s.clone()), new_tag: String::new() });
-            }
-            if !self.hide_tags {
-                ui.menu_button("Maîtrise", |ui| {
-                    for (g, n) in (1..=4).zip(GRADES) {
-                        if ui.button(format!("{g}  {n}")).clicked() {
-                            self.grade(Some(g));
-                        }
-                    }
-                    if ui.button("0  Non renseignée").clicked() {
-                        self.grade(None);
-                    }
-                    ui.label(muted("Au clavier : touches 0 à 4"));
-                });
-                ui.menu_button("Tags", |ui| {
-                    for t in tags {
-                        let mut all = ids.iter().all(|i| level.student(*i).is_some_and(|s| s.tags.contains(&t.id)));
-                        if ui.checkbox(&mut all, &t.name).changed() {
-                            self.edit_level(|l| {
-                                for s in l.students.iter_mut().filter(|s| ids.contains(&s.id)) {
-                                    if all { s.tags.insert(t.id) } else { s.tags.remove(&t.id) };
-                                }
-                            });
-                        }
-                    }
-                    if ui.button("Gérer les tags…").clicked() {
-                        self.dialog = Some(Dialog::Tags(tags.to_vec(), String::new()));
-                    }
-                });
             }
             ui.menu_button("Sexe", |ui| {
                 for (n, g) in [("Fille", Some(Gender::F)), ("Garçon", Some(Gender::G)), ("Non renseigné", None)] {
@@ -1096,6 +1098,46 @@ impl Doc {
                 self.sel.clear();
             }
         });
+    }
+
+    /// Maîtrise et tags à portée de clic, pour un ou plusieurs élèves.
+    fn quick_marks(&mut self, ui: &mut Ui, level: &Level, tags: &[Tag], ids: &[Id]) {
+        let chosen: Vec<&Student> = ids.iter().filter_map(|i| level.student(*i)).collect();
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        ui.spacing_mut().button_padding = vec2(10.0, 4.0);
+        ui.horizontal_wrapped(|ui| {
+            for t in tags {
+                let all = chosen.iter().all(|s| s.tags.contains(&t.id));
+                let some = chosen.iter().any(|s| s.tags.contains(&t.id));
+                let text = RichText::new(&t.name).font(bold(13.0)).color(if all { on(rgb(t.color)) } else { INK });
+                let b = egui::Button::new(text).fill(if all { rgb(t.color) } else { Color32::from_white_alpha(170) }).stroke(Stroke::new(if some { 2.5 } else { 1.5 }, rgb(t.color)));
+                let hint = if all { "Retirer ce tag" } else if some { "Déjà mis à une partie des élèves choisis : le mettre à tous" } else { "Mettre ce tag" };
+                if ui.add(b).on_hover_text(hint).clicked() {
+                    self.edit_level(|l| {
+                        for s in l.students.iter_mut().filter(|s| ids.contains(&s.id)) {
+                            if all { s.tags.remove(&t.id) } else { s.tags.insert(t.id) };
+                        }
+                    });
+                }
+            }
+            if ui.button(RichText::new(if tags.is_empty() { "Créer des tags" } else { "+" }).font(bold(13.0))).on_hover_text("Créer ou modifier les tags").clicked() {
+                self.dialog = Some(Dialog::Tags(tags.to_vec(), String::new()));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Maîtrise");
+            for (i, name) in GRADES.iter().enumerate() {
+                let g = i as u8 + 1;
+                let all = chosen.iter().all(|s| s.grade == Some(g));
+                let (fill, ink) = RAMP[i];
+                let text = RichText::new(g.to_string()).font(bold(14.0)).color(if all { ink } else { INK });
+                let b = egui::Button::new(text).min_size(vec2(36.0, 26.0)).fill(if all { fill } else { Color32::from_white_alpha(170) }).stroke(Stroke::new(1.5, fill));
+                if ui.add(b).on_hover_text(format!("{name} (touche {g} ; 0 pour effacer)")).clicked() {
+                    self.grade(if all { None } else { Some(g) });
+                }
+            }
+        });
+        ui.add_space(4.0);
     }
 
     /// Même critère sur une ligne : on compare les classes d'un regard horizontal.

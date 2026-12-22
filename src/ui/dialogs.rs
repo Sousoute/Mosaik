@@ -583,7 +583,7 @@ impl Doc {
             egui::Grid::new("tags").num_columns(5).show(ui, |ui| {
                 for t in tags.iter_mut() {
                     ui.color_edit_button_srgb(&mut t.color);
-                    ui.add(TextEdit::singleline(&mut t.name).desired_width(200.0));
+                    ui.add_sized([200.0, 28.0], TextEdit::singleline(&mut t.name));
                     ui.checkbox(&mut t.balance, "À répartir");
                     ui.checkbox(&mut t.need, "Besoin");
                     let n = self.h.get().levels.iter().flat_map(|l| &l.students).filter(|s| s.tags.contains(&t.id)).count();
