@@ -1,6 +1,6 @@
 [package]
 name = "mosaik"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Sousoute/Mosaik"
@@ -19,6 +19,8 @@ encoding_rs = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
 hayro-interpret = "0.10"
 rfd = "0.18"
+krilla = "0.8.2"
+ttf-parser = "0.25"
 
 [dev-dependencies]
 tempfile = "3"

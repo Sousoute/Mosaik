@@ -24,6 +24,8 @@ pub struct Student {
     pub origin: String,
     pub tags: BTreeSet<Id>,
     pub note: String,
+    /// Palier de maîtrise, de 1 (insuffisante) à 4 (très bonne).
+    pub grade: Option<u8>,
     pub photo: Option<Arc<ByteBuf>>,
 }
 
@@ -40,6 +42,9 @@ pub struct Tag {
     pub color: [u8; 3],
     /// À répartir également entre les classes. Faux pour une option regroupée (latin, bilangue…).
     pub balance: bool,
+    /// Compte dans le cumul des besoins d'un élève.
+    #[serde(default)]
+    pub need: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,11 +60,13 @@ pub enum LinkKind {
     Together,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub a: Id,
     pub b: Id,
     pub kind: LinkKind,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +74,9 @@ pub struct Scenario {
     pub name: String,
     /// élève -> classe ; un élève absent est « à placer ».
     pub placement: BTreeMap<Id, Id>,
+    /// Élèves qui ne bougent plus, avec le motif (parfois vide) de la décision.
+    #[serde(default)]
+    pub locked: BTreeMap<Id, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +104,14 @@ impl Default for Project {
     fn default() -> Self {
         Self { next_id: 1, tags: vec![], levels: vec![], threshold: 2 }
     }
+}
+
+pub const GRADES: [&str; 4] = ["Insuffisante", "Fragile", "Satisfaisante", "Très bonne"];
+/// Nombre de besoins à partir duquel un élève les « cumule ».
+pub const CUMUL: usize = 2;
+
+pub fn needs(s: &Student, tags: &[Tag]) -> usize {
+    tags.iter().filter(|t| t.need && s.tags.contains(&t.id)).count() + (s.grade == Some(1)) as usize
 }
 
 pub const PALETTE: [[u8; 3]; 12] = [
@@ -124,7 +142,7 @@ impl Project {
         }
         let id = self.new_id();
         let color = PALETTE[self.tags.len() % PALETTE.len()];
-        self.tags.push(Tag { id, name: name.trim().to_owned(), color, balance: true });
+        self.tags.push(Tag { id, name: name.trim().to_owned(), color, balance: true, need: false });
         id
     }
 
@@ -162,6 +180,10 @@ pub struct Stats {
     pub total: usize,
     pub f: usize,
     pub g: usize,
+    /// Effectif de chaque palier de maîtrise.
+    pub grades: [usize; 4],
+    /// Élèves cumulant plusieurs besoins.
+    pub cumul: usize,
     pub tags: BTreeMap<Id, usize>,
 }
 
@@ -170,7 +192,11 @@ pub enum Alert {
     /// Écart signé, en élèves, par rapport à une répartition égale.
     Tag { class: Id, tag: Id, gap: i32 },
     Girls { class: Id, gap: i32 },
+    Grade { class: Id, grade: u8, gap: i32 },
+    Cumul { class: Id, gap: i32 },
     Over { class: Id, by: usize },
+    /// Séparé de tous ses camarades de l'ancienne classe.
+    Alone { student: Id, class: Id },
     /// Lien non respecté.
     Link(Link),
 }
@@ -178,9 +204,12 @@ pub enum Alert {
 impl Alert {
     pub fn class(&self) -> Option<Id> {
         match self {
-            Alert::Tag { class, .. } | Alert::Girls { class, .. } | Alert::Over { class, .. } => {
-                Some(*class)
-            }
+            Alert::Tag { class, .. }
+            | Alert::Girls { class, .. }
+            | Alert::Grade { class, .. }
+            | Alert::Cumul { class, .. }
+            | Alert::Alone { class, .. }
+            | Alert::Over { class, .. } => Some(*class),
             Alert::Link(_) => None,
         }
     }
@@ -208,21 +237,44 @@ impl Level {
         self.students.iter().find(|s| s.id == id)
     }
 
-    pub fn place(&mut self, ids: &[Id], class: Option<Id>) {
+    /// Renvoie le nombre d'élèves restés en place parce qu'ils sont verrouillés.
+    pub fn place(&mut self, ids: &[Id], class: Option<Id>) -> usize {
         let active = self.active;
-        let p = &mut self.scenarios[active].placement;
+        let s = &mut self.scenarios[active];
+        let mut kept = 0;
         for id in ids {
+            if s.locked.contains_key(id) {
+                kept += (s.placement.get(id) != class.as_ref()) as usize;
+                continue;
+            }
             match class {
-                Some(c) => p.insert(*id, c),
-                None => p.remove(id),
+                Some(c) => s.placement.insert(*id, c),
+                None => s.placement.remove(id),
             };
         }
+        kept
+    }
+
+    /// Verrouille les élèves placés parmi `ids`.
+    pub fn lock(&mut self, ids: &[Id], reason: &str) {
+        let active = self.active;
+        let s = &mut self.scenarios[active];
+        for id in ids.iter().filter(|i| s.placement.contains_key(i)) {
+            s.locked.insert(*id, reason.trim().to_owned());
+        }
+    }
+
+    pub fn unlock(&mut self, ids: &[Id]) {
+        let active = self.active;
+        self.scenarios[active].locked.retain(|i, _| !ids.contains(i));
     }
 
     pub fn remove_class(&mut self, class: Id) {
         self.classes.retain(|c| c.id != class);
         for s in &mut self.scenarios {
             s.placement.retain(|_, c| *c != class);
+            let Scenario { placement, locked, .. } = s;
+            locked.retain(|i, _| placement.contains_key(i));
         }
     }
 
@@ -231,15 +283,16 @@ impl Level {
         self.links.retain(|l| !ids.contains(&l.a) && !ids.contains(&l.b));
         for s in &mut self.scenarios {
             s.placement.retain(|id, _| !ids.contains(id));
+            s.locked.retain(|id, _| !ids.contains(id));
         }
     }
 
     /// Relie deux à deux tous les élèves donnés. Un nouveau lien remplace l'ancien.
-    pub fn link(&mut self, ids: &[Id], kind: LinkKind) {
+    pub fn link(&mut self, ids: &[Id], kind: LinkKind, reason: &str) {
         for (i, &a) in ids.iter().enumerate() {
             for &b in &ids[i + 1..] {
                 self.unlink(a, b);
-                self.links.push(Link { a, b, kind });
+                self.links.push(Link { a, b, kind, reason: reason.trim().to_owned() });
             }
         }
     }
@@ -248,7 +301,7 @@ impl Level {
         self.links.retain(|l| !((l.a == a && l.b == b) || (l.a == b && l.b == a)));
     }
 
-    pub fn stats(&self, scenario: &Scenario) -> BTreeMap<Id, Stats> {
+    pub fn stats(&self, scenario: &Scenario, tags: &[Tag]) -> BTreeMap<Id, Stats> {
         let mut out: BTreeMap<Id, Stats> =
             self.classes.iter().map(|c| (c.id, Stats::default())).collect();
         for s in &self.students {
@@ -261,6 +314,10 @@ impl Level {
                 Some(Gender::G) => st.g += 1,
                 None => {}
             }
+            if let Some(g) = s.grade {
+                st.grades[(g.clamp(1, 4) - 1) as usize] += 1;
+            }
+            st.cumul += (needs(s, tags) >= CUMUL) as usize;
             for t in &s.tags {
                 *st.tags.entry(*t).or_default() += 1;
             }
@@ -272,7 +329,7 @@ impl Level {
     /// au prorata de son effectif : une classe encore à moitié vide n'est donc pas
     /// signalée à tort.
     pub fn alerts(&self, scenario: &Scenario, tags: &[Tag], threshold: u32) -> Vec<Alert> {
-        let stats = self.stats(scenario);
+        let stats = self.stats(scenario, tags);
         let total: usize = stats.values().map(|s| s.total).sum();
         let mut out = vec![];
         let gap = |count: usize, sum: usize, size: usize| -> Option<i32> {
@@ -289,6 +346,15 @@ impl Level {
             if let Some(gap) = gap(st.f, girls, st.total) {
                 out.push(Alert::Girls { class: c.id, gap });
             }
+            for i in 0..4 {
+                let sum = stats.values().map(|s| s.grades[i]).sum();
+                if let Some(gap) = gap(st.grades[i], sum, st.total) {
+                    out.push(Alert::Grade { class: c.id, grade: i as u8 + 1, gap });
+                }
+            }
+            if let Some(gap) = gap(st.cumul, stats.values().map(|s| s.cumul).sum(), st.total) {
+                out.push(Alert::Cumul { class: c.id, gap });
+            }
             for t in tags.iter().filter(|t| t.balance) {
                 let count = |s: &Stats| s.tags.get(&t.id).copied().unwrap_or(0);
                 let sum = stats.values().map(count).sum();
@@ -297,12 +363,32 @@ impl Level {
                 }
             }
         }
+        // Par ancienne classe : qui est placé où, et combien restent à placer.
+        let mut origins: BTreeMap<&str, (Vec<(Id, Id)>, usize)> = BTreeMap::new();
+        for s in self.students.iter().filter(|s| !s.origin.is_empty()) {
+            let o = origins.entry(&s.origin).or_default();
+            match scenario.placement.get(&s.id) {
+                Some(c) => o.0.push((s.id, *c)),
+                None => o.1 += 1,
+            }
+        }
+        for (placed, waiting) in origins.values() {
+            // Tant qu'un camarade reste à placer, il peut encore le rejoindre.
+            if *waiting > 0 || placed.len() < 2 {
+                continue;
+            }
+            for &(student, class) in placed {
+                if placed.iter().filter(|p| p.1 == class).count() == 1 {
+                    out.push(Alert::Alone { student, class });
+                }
+            }
+        }
         for l in &self.links {
             let (a, b) = (scenario.placement.get(&l.a), scenario.placement.get(&l.b));
             if let (Some(a), Some(b)) = (a, b)
                 && (a == b) == (l.kind == LinkKind::Separate)
             {
-                out.push(Alert::Link(*l));
+                out.push(Alert::Link(l.clone()));
             }
         }
         out
@@ -356,15 +442,15 @@ mod tests {
         let (mut p, _) = level([0, 0, 0]);
         let l = &mut p.levels[0];
         let (a, b, c) = (l.students[0].id, l.students[1].id, l.students[10].id);
-        l.link(&[a, b], LinkKind::Separate);
-        l.link(&[a, c], LinkKind::Together);
+        l.link(&[a, b], LinkKind::Separate, "");
+        l.link(&[a, c], LinkKind::Together, "");
         assert_eq!(alerts(&p).len(), 2);
         let other = p.levels[0].classes[1].id;
         p.levels[0].place(&[a], Some(other));
         assert!(alerts(&p).is_empty());
         // Un élève non placé ne viole rien, et un nouveau lien remplace l'ancien.
         let l = &mut p.levels[0];
-        l.link(&[c, a], LinkKind::Separate);
+        l.link(&[c, a], LinkKind::Separate, "");
         assert_eq!(l.links.len(), 2);
         l.place(&[a], None);
         assert!(alerts(&p).is_empty());
@@ -377,6 +463,50 @@ mod tests {
         p.levels[0].remove_class(c);
         assert_eq!(p.levels[0].students.len(), 30);
         assert_eq!(p.levels[0].scenario().placement.len(), 20);
+    }
+
+    #[test]
+    fn maitrise_et_cumul() {
+        let (mut p, tag) = level([5, 5, 5]);
+        p.tags[0].need = true;
+        let c = p.levels[0].classes[0].id;
+        // 4 élèves « Moteur » de la première classe ont aussi une maîtrise insuffisante.
+        p.levels[0].students[..4].iter_mut().for_each(|s| s.grade = Some(1));
+        assert!(p.levels[0].students[0].tags.contains(&tag));
+        assert_eq!(alerts(&p)[..2], [Alert::Grade { class: c, grade: 1, gap: 3 }, Alert::Cumul { class: c, gap: 3 }]);
+        p.tags[0].need = false;
+        assert!(!alerts(&p).iter().any(|a| matches!(a, Alert::Cumul { .. })));
+    }
+
+    #[test]
+    fn eleve_isole_seulement_quand_c_est_certain() {
+        let (mut p, _) = level([0, 0, 0]);
+        let l = &mut p.levels[0];
+        for i in [0, 1, 10] {
+            l.students[i].origin = "4A".into();
+        }
+        l.students[20].origin = "Autre collège".into();
+        let (alone, friend) = (l.students[10].id, l.students[0].id);
+        let class = l.classes[1].id;
+        assert_eq!(alerts(&p), vec![Alert::Alone { student: alone, class }]);
+        p.levels[0].place(&[friend], None);
+        assert!(alerts(&p).is_empty());
+    }
+
+    #[test]
+    fn verrou_resiste_aux_deplacements() {
+        let (mut p, _) = level([0, 0, 0]);
+        let l = &mut p.levels[0];
+        let (a, b) = (l.students[0].id, l.students[1].id);
+        let (here, there) = (l.classes[0].id, l.classes[1].id);
+        l.lock(&[a], " demande de la famille ");
+        assert_eq!(l.place(&[a, b], Some(there)), 1);
+        assert_eq!((l.scenario().placement[&a], l.scenario().placement[&b]), (here, there));
+        assert_eq!(l.scenario().locked[&a], "demande de la famille");
+        l.remove_class(here);
+        assert!(l.scenario().locked.is_empty());
+        l.lock(&[a], "");
+        assert!(l.scenario().locked.is_empty(), "un élève à placer ne se verrouille pas");
     }
 
     #[test]

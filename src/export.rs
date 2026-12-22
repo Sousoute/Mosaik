@@ -5,7 +5,7 @@ pub fn csv(level: &Level, tags: &[Tag], with_tags: bool) -> String {
     let mut w = csv::WriterBuilder::new().delimiter(b';').from_writer(vec![]);
     let mut head = vec!["Classe future", "Nom", "Prénom", "Sexe", "Né(e) le", "Classe actuelle"];
     if with_tags {
-        head.push("Tags");
+        head.extend(["Maîtrise", "Tags"]);
     }
     // Un tableur exécuterait une cellule commençant par = + - @.
     let safe = |s: &str| if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s.to_owned() };
@@ -21,6 +21,7 @@ pub fn csv(level: &Level, tags: &[Tag], with_tags: bool) -> String {
             if with_tags {
                 let names: Vec<&str> =
                     tags.iter().filter(|t| s.tags.contains(&t.id)).map(|t| t.name.as_str()).collect();
+                r.push(s.grade.map_or(String::new(), |g| g.to_string()));
                 r.push(safe(&names.join(", ")));
             }
             w.write_record(&r).unwrap();
@@ -46,8 +47,8 @@ mod tests {
         p.levels[0].place(&[b], Some(c));
         let out = csv(&p.levels[0], &p.tags, true);
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines[1], "3eA;B;'=1+1;;;;");
-        assert_eq!(lines[2], "À placer;A;Léa;;;;PAP");
+        assert_eq!(lines[1], "3eA;B;'=1+1;;;;;");
+        assert_eq!(lines[2], "À placer;A;Léa;;;;;PAP");
         assert!(!csv(&p.levels[0], &p.tags, false).contains("PAP"));
         let back = import::parse(&out);
         assert!(import::has_name(&back.fields));

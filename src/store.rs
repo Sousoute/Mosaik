@@ -193,6 +193,18 @@ mod tests {
         assert!(Vault::open(&d.path().join("b.repart"), "x").is_ok());
     }
 
+    /// Fichier réellement produit par la version 1.0.0 (élèves inventés).
+    #[test]
+    fn fichier_de_la_version_1_0() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("v1.repart");
+        fs::write(&f, include_bytes!("../tests/v1.0.repart")).unwrap();
+        let p = Vault::open(&f, "motdepasse").unwrap().1;
+        assert_eq!(p.levels[0].students.len(), 5);
+        assert!(p.levels[0].scenarios.iter().any(|s| !s.placement.is_empty()));
+        assert!(!p.tags.is_empty() && !p.tags[0].need);
+    }
+
     #[test]
     fn dossier_absent_signale() {
         let mut v = Vault::create(Path::new("/nulle/part/a.repart"), "x").unwrap();

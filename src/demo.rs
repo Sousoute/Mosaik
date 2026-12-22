@@ -21,13 +21,19 @@ pub fn project() -> Project {
     if let Some(t) = p.tags.iter_mut().find(|t| t.name == "Latin") {
         t.balance = false;
     }
+    for t in p.tags.iter_mut().filter(|t| ["PAP", "Besoin de cadre"].contains(&t.name.as_str())) {
+        t.need = true;
+    }
     let l = &mut p.levels[0];
+    for (i, s) in l.students.iter_mut().enumerate() {
+        s.grade = Some([3, 2, 4, 3, 1, 3, 2, 4, 3, 2, 3][(i * 7 + i / 5) % 11]);
+    }
     let ids: Vec<Id> = l.students.iter().map(|s| s.id).collect();
     let classes: Vec<Id> = l.classes.iter().map(|c| c.id).collect();
     for (i, id) in ids.iter().enumerate().filter(|(i, _)| i % 6 != 5) {
         l.place(&[*id], Some(classes[(i + i / 9) % 3]));
     }
-    l.link(&[ids[0], ids[4]], LinkKind::Separate);
-    l.link(&[ids[1], ids[10]], LinkKind::Together);
+    l.link(&[ids[0], ids[4]], LinkKind::Separate, "Conflit répété cette année");
+    l.link(&[ids[1], ids[10]], LinkKind::Together, "");
     p
 }

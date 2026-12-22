@@ -4,6 +4,8 @@ mod history;
 mod import;
 mod model;
 mod photos;
+mod print;
+mod propose;
 mod saver;
 mod store;
 mod text;

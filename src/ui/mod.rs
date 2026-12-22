@@ -9,7 +9,7 @@ use crate::photos::{self, Loaded};
 use crate::saver::Saver;
 use crate::store::Vault;
 use crate::trombi::{self, Entry};
-use crate::{demo, export, import};
+use crate::{demo, export, import, print, propose};
 use dialogs::Dialog;
 use eframe::egui::{self, Key, Modifiers};
 use std::collections::{BTreeSet, HashMap};
@@ -25,10 +25,12 @@ enum Msg {
     List(Result<String, String>),
     /// Élèves lus, et fichiers en échec.
     Trombi(Vec<Entry>, Vec<String>),
+    Proposals(Vec<Scenario>),
     Photos(Loaded),
     OnePhoto(Id, Result<Arc<serde_bytes::ByteBuf>, String>),
     CopyPath(PathBuf),
     Exported(Result<PathBuf, String>),
+    Printed(Result<PathBuf, String>),
     /// Vrai : la fenêtre de choix n'a manifestement pas pu s'ouvrir.
     Cancelled(bool),
 }
@@ -76,7 +78,7 @@ pub struct Doc {
     hide_tags: bool,
     rows: bool,
     tile: f32,
-    hover_tag: Option<Id>,
+    hover_tag: Option<board::Focus>,
     dialog: Option<Dialog>,
     notice: Option<(String, bool)>,
     busy: bool,
@@ -206,12 +208,32 @@ impl Doc {
         self.busy = false;
         match m {
             Msg::List(Ok(text)) => self.dialog = Some(Dialog::Import(import::parse(&text))),
-            Msg::List(Err(e)) | Msg::Exported(Err(e)) | Msg::OnePhoto(_, Err(e)) => self.fail(e),
+            Msg::List(Err(e)) | Msg::Exported(Err(e)) | Msg::Printed(Err(e)) | Msg::OnePhoto(_, Err(e)) => self.fail(e),
             Msg::Exported(Ok(p)) => self.say(format!("Classes exportées dans {}", p.display())),
             Msg::Trombi(entries, problems) if entries.is_empty() => {
                 self.fail(format!("Trombinoscope non lu. {}", problems.join(" ; ")))
             }
             Msg::Trombi(entries, problems) => self.dialog = Some(Dialog::Trombi { entries, problems }),
+            Msg::Printed(Ok(p)) => {
+                let opened = std::process::Command::new("xdg-open").arg(&p).spawn();
+                let how = if opened.is_ok() { "Imprimez-le depuis la fenêtre qui s'ouvre." } else { "Ouvrez-le pour l'imprimer." };
+                self.say(format!("PDF enregistré dans {}. {how}", p.display()));
+            }
+            Msg::Proposals(v) => {
+                let class = v.first().and_then(|s| s.placement.values().next().copied());
+                let at = self.h.get().levels.iter().position(|l| l.classes.iter().any(|c| Some(c.id) == class));
+                let Some(i) = at else { return self.fail("Aucune proposition : vérifiez que le niveau a des classes et des élèves.") };
+                self.level = i;
+                self.edit_level(|l| {
+                    for mut s in v {
+                        // Le tableau a pu changer pendant le calcul.
+                        s.placement.retain(|id, c| l.students.iter().any(|x| x.id == *id) && l.classes.iter().any(|x| x.id == *c));
+                        s.locked.retain(|id, _| s.placement.contains_key(id));
+                        l.scenarios.push(s);
+                    }
+                });
+                self.dialog = Some(Dialog::Scenarios);
+            }
             Msg::Photos(l) => {
                 let n = l.photos.len();
                 self.h.edit(|p| {
@@ -332,7 +354,42 @@ impl Doc {
     }
 
     fn move_to(&mut self, ids: &[Id], class: Option<Id>) {
-        self.edit_level(|l| l.place(ids, class));
+        let kept = self.edit_level(|l| l.place(ids, class)).unwrap_or(0);
+        if kept > 0 {
+            self.say(if kept == 1 {
+                "Un élève verrouillé est resté en place. « Déverrouiller » permet de le déplacer."
+            } else {
+                "Les élèves verrouillés sont restés en place. « Déverrouiller » permet de les déplacer."
+            });
+        }
+    }
+
+    fn grade(&mut self, g: Option<u8>) {
+        let ids = self.sel.clone();
+        self.edit_level(|l| l.students.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.grade = g));
+    }
+
+    fn propose(&mut self, redo: bool) {
+        let Some(l) = self.lv().cloned() else { return };
+        let tags = self.h.get().tags.clone();
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        self.busy = true;
+        self.jobs.run(move || Msg::Proposals(propose::propose(&l, &tags, redo, seed)));
+    }
+
+    fn print(&mut self) {
+        let Some(l) = self.lv().cloned() else { return };
+        let name = format!("{} - {}.pdf", l.name, l.scenario().name).replace('/', "-");
+        self.jobs.run(move || {
+            let data = match print::pdf(&l) {
+                Ok(d) => d,
+                Err(e) => return Msg::Printed(Err(e)),
+            };
+            match rfd::FileDialog::new().set_title("Imprimer les classes").set_file_name(name).save_file() {
+                Some(f) => Msg::Printed(std::fs::write(&f, data).map(|_| f).map_err(|e| format!("Enregistrement impossible : {e}"))),
+                None => Msg::Cancelled(false),
+            }
+        });
     }
 
     fn show(&mut self, ui: &mut egui::Ui) {
@@ -353,6 +410,20 @@ impl Doc {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.sel.clear();
                 egui::DragAndDrop::clear_payload(&ctx);
+            }
+            if !self.hide_tags && !self.sel.is_empty() {
+                // Touche physique : sur un clavier français, « 1 » s'écrit « & » sans Maj.
+                let digit = ctx.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt => {
+                            [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4].iter().position(|k| k == key || Some(*k) == *physical_key)
+                        }
+                        _ => None,
+                    })
+                });
+                if let Some(d) = digit {
+                    self.grade((d > 0).then_some(d as u8));
+                }
             }
         }
         // Annuler peut avoir retiré un niveau, un tag ou des élèves.

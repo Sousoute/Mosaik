@@ -17,6 +17,10 @@ pub enum Dialog {
     RemoveLevel(usize),
     Class { id: Option<Id>, name: String, capacity: usize },
     RemoveStudents(Vec<Id>),
+    Link { ids: Vec<Id>, kind: LinkKind, reason: String },
+    Lock { ids: Vec<Id>, reason: String },
+    Decisions,
+    Propose { redo: bool },
     Scenarios,
     Report { title: String, intro: String, lines: Vec<String> },
     SaveFailed,
@@ -46,7 +50,97 @@ fn buttons(ui: &mut Ui, ok: &str, enabled: bool) -> (bool, bool) {
     .inner
 }
 
+/// Motif facultatif, puis validation.
+fn why(ui: &mut Ui, reason: &mut String, ok: &str) -> (bool, bool) {
+    ui.add_space(6.0);
+    ui.label("Motif (facultatif)");
+    let r = ui.add(TextEdit::singleline(reason).hint_text("Demande de la famille").desired_width(f32::INFINITY));
+    let enter = main_field(ui, r);
+    ui.label(muted("Restez factuel : une famille peut demander à consulter ce qui est écrit sur son enfant."));
+    let (a, no) = buttons(ui, ok, true);
+    (a || enter, no)
+}
+
 impl Doc {
+    fn decisions(&mut self, ui: &mut Ui) -> bool {
+        let Some(l) = self.lv().cloned() else { return false };
+        let s = l.scenario();
+        ui.label(title("Décisions"));
+        if s.locked.is_empty() && l.links.is_empty() {
+            ui.label("Aucune pour l'instant. Sélectionnez un élève placé puis « Verrouiller », ou plusieurs élèves puis « À séparer » ou « À garder ensemble ».");
+        }
+        ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            if !s.locked.is_empty() {
+                ui.label(strong(format!("Élèves verrouillés dans « {} »", s.name)));
+            }
+            for x in l.students.iter().filter(|x| s.locked.contains_key(&x.id)) {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Déverrouiller").clicked() {
+                        self.edit_level(|l| l.unlock(&[x.id]));
+                    }
+                    let class = s.placement.get(&x.id).and_then(|c| l.classes.iter().find(|k| k.id == *c)).map_or("", |c| &c.name);
+                    ui.label(format!("{} en {class}", x.name()));
+                    ui.label(muted(&s.locked[&x.id]));
+                });
+            }
+            if !l.links.is_empty() {
+                ui.add_space(8.0);
+                ui.label(strong("Liens, pour tous les scénarios"));
+            }
+            for k in &l.links {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Retirer").clicked() {
+                        self.edit_level(|l| l.unlink(k.a, k.b));
+                    }
+                    ui.label(describe(&l, k));
+                });
+            }
+        });
+        ui.add_space(8.0);
+        !ui.add(primary("Fermer")).clicked()
+    }
+
+    fn propose_dialog(&mut self, ui: &mut Ui, redo: &mut bool) -> bool {
+        let Some(l) = self.lv() else { return false };
+        let (total, placed, locked) = (l.students.len(), l.scenario().placement.len(), l.scenario().locked.len());
+        ui.label(title("Proposer une répartition"));
+        ui.label("Mosaïk ajoute trois scénarios à comparer. Le vôtre n'est pas modifié.");
+        ui.add_space(6.0);
+        if placed == total {
+            *redo = true;
+        }
+        ui.add_enabled_ui(placed < total, |ui| {
+            ui.radio_value(redo, false, match total - placed {
+                0 => "Compléter : tous les élèves sont déjà placés".into(),
+                1 => "Compléter : placer l'élève restant".into(),
+                n => format!("Compléter : placer les {n} élèves restants"),
+            });
+        });
+        ui.radio_value(redo, true, match locked {
+            0 => "Tout recomposer (aucun élève n'est verrouillé)".into(),
+            1 => "Tout recomposer, sauf l'élève verrouillé".into(),
+            n => format!("Tout recomposer, sauf les {n} élèves verrouillés"),
+        });
+        ui.add_space(6.0);
+        ui.label("Sont pris en compte : effectifs, filles et garçons, maîtrise, besoins cumulés, tags « À répartir », liens et camarades de l'ancienne classe.");
+        let missing = |n: usize, what: &str| (n > 0 && total > 0).then(|| format!("{what} non renseigné pour {n} élèves sur {total}."));
+        let gaps = [
+            missing(l.students.iter().filter(|s| s.gender.is_none()).count(), "Sexe"),
+            missing(l.students.iter().filter(|s| s.grade.is_none()).count(), "Niveau de maîtrise"),
+        ];
+        gaps.iter().flatten().for_each(|g| drop(ui.colored_label(ALERT, g)));
+        let grouped: Vec<&str> = self.h.get().tags.iter().filter(|t| !t.balance && l.students.iter().any(|s| s.tags.contains(&t.id))).map(|t| t.name.as_str()).collect();
+        if !grouped.is_empty() {
+            ui.label(format!("Non regroupés : {}. Placez d'abord ces élèves dans leur classe et verrouillez-les.", grouped.join(", ")));
+        }
+        ui.label(muted("C'est un point de départ : Mosaïk ignore tout ce que vous n'avez pas saisi."));
+        let (ok, no) = buttons(ui, "Proposer", total > 0 && !l.classes.is_empty());
+        if ok {
+            self.propose(*redo);
+        }
+        !(ok || no)
+    }
+
     pub fn dialogs(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.dialog.take() else { return };
         let mut keep = true;
@@ -55,7 +149,9 @@ impl Doc {
             Dialog::Scenarios => 1000.0,
             Dialog::Trombi { .. } => 780.0,
             Dialog::Paste(_) => 700.0,
-            Dialog::Student { .. } | Dialog::Tags(..) | Dialog::Report { .. } => 560.0,
+            Dialog::Tags(..) | Dialog::Decisions => 640.0,
+            Dialog::Propose { .. } => 520.0,
+            Dialog::Student { .. } | Dialog::Report { .. } => 560.0,
             _ => 380.0,
         };
         let r = egui::Modal::new(egui::Id::unique("dialogue")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(22).corner_radius(12)).show(ctx, |ui| {
@@ -184,6 +280,27 @@ impl Doc {
                 }
                 !(ok || no || gone)
             }
+            Dialog::Link { ids, kind, reason } => {
+                let apart = *kind == LinkKind::Separate;
+                ui.label(title(if apart { "Séparer ces élèves" } else { "Garder ces élèves ensemble" }));
+                ui.label(if apart { "Vous serez alerté s'ils sont dans la même classe." } else { "Vous serez alerté s'ils sont dans des classes différentes." });
+                let (ok, no) = why(ui, reason, "Enregistrer le lien");
+                if ok {
+                    self.edit_level(|l| l.link(ids, *kind, reason));
+                }
+                !(ok || no)
+            }
+            Dialog::Lock { ids, reason } => {
+                ui.label(title("Verrouiller"));
+                ui.label("Ces élèves ne bougeront plus dans ce scénario, ni à la main ni dans les propositions.");
+                let (ok, no) = why(ui, reason, "Verrouiller");
+                if ok {
+                    self.edit_level(|l| l.lock(ids, reason));
+                }
+                !(ok || no)
+            }
+            Dialog::Decisions => self.decisions(ui),
+            Dialog::Propose { redo } => self.propose_dialog(ui, redo),
             Dialog::Scenarios => self.scenarios(ui),
             Dialog::Report { title: t, intro, lines } => {
                 ui.label(title(t.as_str()));
@@ -378,6 +495,14 @@ impl Doc {
                 });
                 ui.end_row();
                 if !self.hide_tags {
+                    ui.label("Maîtrise");
+                    let name = |g: Option<u8>| g.map_or("Non renseignée".to_owned(), |g| format!("{g}  {}", GRADES[g.clamp(1, 4) as usize - 1]));
+                    egui::ComboBox::from_id_salt("maitrise").width(230.0).selected_text(name(s.grade)).show_ui(ui, |ui| {
+                        for g in [None, Some(1), Some(2), Some(3), Some(4)] {
+                            ui.selectable_value(&mut s.grade, g, name(g));
+                        }
+                    });
+                    ui.end_row();
                     ui.label("Remarque");
                     ui.add(TextEdit::multiline(&mut s.note).desired_rows(2).desired_width(230.0));
                     ui.end_row();
@@ -410,7 +535,7 @@ impl Doc {
                     new_tag.clear();
                 }
             });
-            let links: Vec<Link> = self.lv().map(|l| l.links.iter().copied().filter(|l| l.a == s.id || l.b == s.id).collect()).unwrap_or_default();
+            let links: Vec<Link> = self.lv().map(|l| l.links.iter().filter(|l| l.a == s.id || l.b == s.id).cloned().collect()).unwrap_or_default();
             if !links.is_empty() {
                 ui.label(strong("Liens"));
             }
@@ -442,15 +567,16 @@ impl Doc {
 
     fn tags(&mut self, ui: &mut Ui, tags: &mut Vec<Tag>, new: &mut String) -> bool {
         ui.label(title("Tags"));
-        ui.label("« À répartir » signale les classes qui en ont trop ou trop peu. Décochez pour une option regroupée, comme le latin.");
+        ui.label("« À répartir » signale les classes qui en ont trop ou trop peu. Décochez pour une option regroupée, comme le latin. « Besoin » compte dans le cumul : un élève est signalé à partir de deux besoins, une maîtrise insuffisante en étant un.");
         let mut threshold = self.h.get().threshold;
         let mut gone = None;
         ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
-            egui::Grid::new("tags").num_columns(4).show(ui, |ui| {
+            egui::Grid::new("tags").num_columns(5).show(ui, |ui| {
                 for t in tags.iter_mut() {
                     ui.color_edit_button_srgb(&mut t.color);
                     ui.add(TextEdit::singleline(&mut t.name).desired_width(200.0));
                     ui.checkbox(&mut t.balance, "À répartir");
+                    ui.checkbox(&mut t.need, "Besoin");
                     let n = self.h.get().levels.iter().flat_map(|l| &l.students).filter(|s| s.tags.contains(&t.id)).count();
                     if ui.button("Supprimer").on_hover_text(format!("Porté par {n} élèves")).clicked() {
                         gone = Some(t.id);
@@ -466,7 +592,7 @@ impl Doc {
             if (ui.button("Ajouter").clicked() || enter) && !new.trim().is_empty() {
                 // L'identifiant définitif est attribué à la validation.
                 let color = PALETTE[tags.len() % PALETTE.len()];
-                tags.push(Tag { id: 0, name: new.trim().into(), color, balance: true });
+                tags.push(Tag { id: 0, name: new.trim().into(), color, balance: true, need: false });
                 new.clear();
                 r.request_focus();
             }
@@ -499,8 +625,8 @@ impl Doc {
         let mut act: Option<(usize, u8)> = None;
         let mut names: Vec<String> = l.scenarios.iter().map(|s| s.name.clone()).collect();
         ScrollArea::both().max_height(420.0).show(ui, |ui| {
-            egui::Grid::new("scenarios").striped(true).num_columns(l.classes.len() + 5).spacing(vec2(16.0, 10.0)).show(ui, |ui| {
-                for h in ["Scénario", "", "À placer", "Écarts", "Liens non respectés"] {
+            egui::Grid::new("scenarios").striped(true).num_columns(l.classes.len() + 6).spacing(vec2(16.0, 10.0)).show(ui, |ui| {
+                for h in ["Scénario", "", "À placer", "Écarts", "Isolés", "Liens non respectés"] {
                     ui.label(strong(h));
                 }
                 l.classes.iter().for_each(|c| drop(ui.label(strong(&c.name))));
@@ -508,7 +634,8 @@ impl Doc {
                 for (i, s) in l.scenarios.iter().enumerate() {
                     let alerts = l.alerts(s, &p.tags, p.threshold);
                     let links = alerts.iter().filter(|a| matches!(a, Alert::Link(_))).count();
-                    let stats = l.stats(s);
+                    let alone = alerts.iter().filter(|a| matches!(a, Alert::Alone { .. })).count();
+                    let stats = l.stats(s, &p.tags);
                     ui.add_sized([150.0, 28.0], TextEdit::singleline(&mut names[i]));
                     ui.horizontal(|ui| {
                         if ui.selectable_label(i == l.active, "Afficher").clicked() {
@@ -519,7 +646,8 @@ impl Doc {
                         }
                     });
                     ui.label((l.students.len() - s.placement.len()).to_string());
-                    ui.label((alerts.len() - links).to_string());
+                    ui.label((alerts.len() - links - alone).to_string());
+                    ui.label(alone.to_string());
                     ui.label(links.to_string());
                     for c in &l.classes {
                         let st = &stats[&c.id];
@@ -532,8 +660,15 @@ impl Doc {
                                         format!("{} : {}", p.tags.iter().find(|t| t.id == *tag).map_or("?", |t| &t.name), signed(*gap))
                                     }
                                     Alert::Girls { gap, .. } => format!("Filles : {}", signed(*gap)),
+                                    Alert::Alone { student, .. } => {
+                                        format!("{} : sans camarade de son ancienne classe", l.student(*student).map_or(String::new(), Student::name))
+                                    }
+                                    Alert::Grade { grade, gap, .. } if !self.hide_tags => {
+                                        format!("Maîtrise {} : {}", GRADES[*grade as usize - 1].to_lowercase(), signed(*gap))
+                                    }
+                                    Alert::Cumul { gap, .. } if !self.hide_tags => format!("Besoins cumulés : {}", signed(*gap)),
                                     Alert::Over { by, .. } => format!("Effectif dépassé de {by}"),
-                                    _ => "Un tag est mal réparti".into(),
+                                    _ => "Un critère masqué est mal réparti".into(),
                                 });
                             }
                         });

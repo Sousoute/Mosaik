@@ -9,6 +9,36 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Élèves en cours de déplacement.
 struct Dragged(Vec<Id>);
 
+/// Compteur survolé : les élèves concernés ressortent.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Focus {
+    Tag(Id),
+    Grade(u8),
+    Cumul,
+    Alone,
+}
+
+impl Focus {
+    fn shows(self, s: &Student, tags: &[Tag], alone: bool) -> bool {
+        match self {
+            Focus::Tag(t) => s.tags.contains(&t),
+            Focus::Grade(g) => s.grade == Some(g),
+            Focus::Cumul => needs(s, tags) >= CUMUL,
+            Focus::Alone => alone,
+        }
+    }
+}
+
+struct Cell {
+    focus: Option<Focus>,
+    color: Color32,
+    name: String,
+    n: usize,
+    gap: Option<i32>,
+    /// À signaler même sans écart chiffré.
+    bad: bool,
+}
+
 /// Actions décidées pendant le dessin, appliquées ensuite.
 enum Act {
     Move(Vec<Id>, Option<Id>),
@@ -52,7 +82,7 @@ impl Doc {
         let mut acts = vec![];
         let hover = self.hover_tag.take();
         let level = self.lv().unwrap().clone();
-        let stats = level.stats(level.scenario());
+        let stats = level.stats(level.scenario(), &self.h.get().tags);
         let alerts = level.alerts(level.scenario(), &self.h.get().tags, self.h.get().threshold);
 
         let pool = egui::Panel::left("reserve").resizable(true).default_size(246.0).size_range(170.0..=520.0);
@@ -142,6 +172,17 @@ impl Doc {
                 if ui.button("+ Niveau").clicked() {
                     self.dialog = Some(Dialog::new_level());
                 }
+                if self.lv().is_some() {
+                    ui.menu_button("Niveau", |ui| {
+                        let (i, l) = (self.level, self.lv().unwrap());
+                        if ui.button("Renommer…").clicked() {
+                            self.dialog = Some(Dialog::RenameLevel(i, l.name.clone()));
+                        }
+                        if ui.button("Supprimer…").clicked() {
+                            self.dialog = Some(Dialog::RemoveLevel(i));
+                        }
+                    });
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.menu_button("Fichier", |ui| {
                         if self.saver.is_some() && ui.button("Enregistrer une copie…").clicked() {
@@ -219,16 +260,17 @@ impl Doc {
         if ui.button("Tags").clicked() {
             self.dialog = Some(Dialog::Tags(self.h.get().tags.clone(), String::new()));
         }
-        ui.menu_button("Niveau", |ui| {
-            let (i, l) = (self.level, self.lv().unwrap());
-            if ui.button("Renommer…").clicked() {
-                self.dialog = Some(Dialog::RenameLevel(i, l.name.clone()));
-            }
-            if ui.button("Supprimer…").clicked() {
-                self.dialog = Some(Dialog::RemoveLevel(i));
-            }
-        });
+        if ui.button("Proposer").on_hover_text("Obtenir trois répartitions à discuter, sans toucher à la vôtre").clicked() {
+            self.dialog = Some(Dialog::Propose { redo: false });
+        }
+        if !self.hide_tags && ui.button("Décisions").on_hover_text("Élèves verrouillés, liens et motifs").clicked() {
+            self.dialog = Some(Dialog::Decisions);
+        }
         ui.menu_button("Exporter", |ui| {
+            if ui.button("Imprimer les classes, avec photos (PDF)…").on_hover_text("Sans tags, maîtrise, liens ni motifs").clicked() {
+                self.print();
+            }
+            ui.separator();
             if ui.button("Classes, sans les tags (CSV)…").clicked() {
                 self.export(false);
             }
@@ -264,7 +306,7 @@ impl Doc {
             self.dialog = Some(Dialog::Scenarios);
         }
         ui.separator();
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Rechercher un nom").desired_width(150.0));
+        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Rechercher un nom").desired_width(130.0));
         if !self.hide_tags {
             let label = if self.filter.is_empty() { "Filtrer".into() } else { format!("Filtre ({})", self.filter.len()) };
             ui.menu_button(label, |ui| {
@@ -352,15 +394,35 @@ impl Doc {
                         }
                     }
                 });
+                if !self.hide_tags {
+                    ui.menu_button("Maîtrise", |ui| {
+                        for (g, n) in (1..=4).zip(GRADES) {
+                            if ui.button(format!("{g}  {n}")).clicked() {
+                                self.grade(Some(g));
+                            }
+                        }
+                        if ui.button("0  Non renseignée").clicked() {
+                            self.grade(None);
+                        }
+                        ui.label(muted("Au clavier : touches 0 à 4"));
+                    });
+                }
                 if ids.len() > 1 {
-                    if ui.button("À séparer").clicked() {
-                        self.edit_level(|l| l.link(&ids, LinkKind::Separate));
-                        self.say("Lien enregistré : vous serez alerté si ces élèves sont dans la même classe.");
+                    for (n, kind) in [("À séparer", LinkKind::Separate), ("À garder ensemble", LinkKind::Together)] {
+                        if ui.button(n).clicked() {
+                            self.dialog = Some(Dialog::Link { ids: ids.clone(), kind, reason: String::new() });
+                        }
                     }
-                    if ui.button("À garder ensemble").clicked() {
-                        self.edit_level(|l| l.link(&ids, LinkKind::Together));
-                        self.say("Lien enregistré : vous serez alerté si ces élèves sont dans des classes différentes.");
+                }
+                let s = level.scenario();
+                if ids.iter().any(|i| s.locked.contains_key(i)) {
+                    if ui.button("Déverrouiller").clicked() {
+                        self.edit_level(|l| l.unlock(&ids));
                     }
+                } else if ids.iter().any(|i| s.placement.contains_key(i))
+                    && ui.button("Verrouiller").on_hover_text("Décision prise : ces élèves ne bougent plus").clicked()
+                {
+                    self.dialog = Some(Dialog::Lock { ids: ids.clone(), reason: String::new() });
                 }
                 if ui.button("Désélectionner").on_hover_text("Échap").clicked() {
                     self.sel.clear();
@@ -373,7 +435,7 @@ impl Doc {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn column(&mut self, ui: &mut Ui, rect: Rect, level: &Level, class: Option<&ClassDef>, stats: &BTreeMap<Id, Stats>, alerts: &[Alert], hover: Option<Id>, acts: &mut Vec<Act>) {
+    fn column(&mut self, ui: &mut Ui, rect: Rect, level: &Level, class: Option<&ClassDef>, stats: &BTreeMap<Id, Stats>, alerts: &[Alert], hover: Option<Focus>, acts: &mut Vec<Act>) {
         let cid = class.map(|c| c.id);
         let place = &level.scenario().placement;
         let ctx = ui.ctx().clone();
@@ -491,6 +553,7 @@ impl Doc {
         }
 
         let broken: BTreeSet<Id> = alerts.iter().filter_map(|a| if let Alert::Link(l) = a { Some([l.a, l.b]) } else { None }).flatten().collect();
+        let alone: BTreeSet<Id> = alerts.iter().filter_map(|a| if let Alert::Alone { student, .. } = a { Some(*student) } else { None }).collect();
         let order: Vec<Id> = shown.iter().map(|s| s.id).collect();
         let gap = 6.0;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -508,44 +571,62 @@ impl Doc {
                 let at = area.min + vec2((i % per) as f32 * (size.x + gap), (i / per) as f32 * (size.y + gap));
                 let r = Rect::from_min_size(at, size);
                 if ui.is_rect_visible(r) {
-                    self.card(ui, r, s, level, broken.contains(&s.id), hover, &order, acts);
+                    self.card(ui, r, s, level, broken.contains(&s.id), alone.contains(&s.id), hover, &order, acts);
                 }
             }
         });
     }
 
     /// Compteurs dans le même ordre pour toutes les colonnes : on compare d'un regard horizontal.
-    fn counters(&mut self, ui: &mut Ui, class: Id, level: &Level, stats: &BTreeMap<Id, Stats>, alerts: &[Alert], hover: Option<Id>) {
+    fn counters(&mut self, ui: &mut Ui, class: Id, level: &Level, stats: &BTreeMap<Id, Stats>, alerts: &[Alert], hover: Option<Focus>) {
         let st = &stats[&class];
-        let gap_of = |tag: Option<Id>| {
-            alerts.iter().find_map(|a| match (a, tag) {
-                (Alert::Girls { class: c, gap }, None) if *c == class => Some(*gap),
-                (Alert::Tag { class: c, tag, gap }, Some(t)) if *c == class && *tag == t => Some(*gap),
+        let gap_of = |focus: Option<Focus>| {
+            alerts.iter().filter(|a| a.class() == Some(class)).find_map(|a| match (a, focus) {
+                (Alert::Girls { gap, .. }, None) => Some(*gap),
+                (Alert::Tag { tag, gap, .. }, Some(Focus::Tag(t))) if *tag == t => Some(*gap),
+                (Alert::Grade { grade, gap, .. }, Some(Focus::Grade(g))) if *grade == g => Some(*gap),
+                (Alert::Cumul { gap, .. }, Some(Focus::Cumul)) => Some(*gap),
                 _ => None,
             })
         };
-        let mut cells: Vec<(Option<Id>, Color32, String, usize, Option<i32>)> = vec![];
+        if !self.hide_tags && level.students.iter().any(|s| s.grade.is_some()) {
+            self.grade_bar(ui, class, st, &gap_of, hover);
+        }
+        let mut cells: Vec<Cell> = vec![];
         if level.students.iter().any(|s| s.gender.is_some()) {
             let g = gap_of(None);
-            cells.push((None, INK, "Filles".into(), st.f, g));
-            cells.push((None, MUTED, "Garçons".into(), st.g, None));
+            cells.push(Cell { focus: None, color: INK, name: "Filles".into(), n: st.f, gap: g, bad: false });
+            cells.push(Cell { focus: None, color: MUTED, name: "Garçons".into(), n: st.g, gap: None, bad: false });
         }
         if !self.hide_tags {
-            for t in &self.h.get().tags {
+            let tags = &self.h.get().tags;
+            if level.students.iter().any(|s| needs(s, tags) >= CUMUL) {
+                let focus = Some(Focus::Cumul);
+                cells.push(Cell { focus, color: INK, name: "Besoins cumulés".into(), n: st.cumul, gap: gap_of(focus), bad: false });
+            }
+            // Présent partout dès qu'une classe est concernée, pour garder l'alignement.
+            if alerts.iter().any(|a| matches!(a, Alert::Alone { .. })) {
+                let n = alerts.iter().filter(|a| matches!(a, Alert::Alone { class: c, .. } if *c == class)).count();
+                cells.push(Cell { focus: Some(Focus::Alone), color: ALERT, name: "Isolés".into(), n, gap: None, bad: n > 0 });
+            }
+            for t in tags {
                 if level.students.iter().any(|s| s.tags.contains(&t.id)) {
-                    cells.push((Some(t.id), rgb(t.color), t.name.clone(), st.tags.get(&t.id).copied().unwrap_or(0), gap_of(Some(t.id))));
+                    let focus = Some(Focus::Tag(t.id));
+                    let n = st.tags.get(&t.id).copied().unwrap_or(0);
+                    cells.push(Cell { focus, color: rgb(t.color), name: t.name.clone(), n, gap: gap_of(focus), bad: false });
                 }
             }
         }
         let w = (ui.available_width() - 8.0) / 2.0;
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), cells.len().div_ceil(2) as f32 * 21.0), Sense::hover());
-        for (i, (tag, color, name, n, gap)) in cells.into_iter().enumerate() {
+        for (i, Cell { focus, color, name, n, gap, bad }) in cells.into_iter().enumerate() {
             let r = Rect::from_min_size(area.min + vec2((i % 2) as f32 * (w + 8.0), (i / 2) as f32 * 21.0), vec2(w, 20.0));
             let resp = ui.interact(r, EId::unique(("cpt", class, i)), Sense::hover());
             let p = ui.painter().clone();
-            if gap.is_some() {
+            let bad = bad || gap.is_some();
+            if bad {
                 p.rect_filled(r, 4.0, ALERT_SOFT);
-            } else if tag.is_some() && hover == tag {
+            } else if focus.is_some() && hover == focus {
                 p.rect_filled(r, 4.0, ACCENT_SOFT);
             }
             p.circle_filled(r.left_center() + vec2(8.0, 0.0), 4.5, color);
@@ -553,16 +634,48 @@ impl Doc {
                 Some(g) => format!("{n} ({})", signed(g)),
                 None => n.to_string(),
             };
-            let cg = line(ui, &count, bold(13.0), if gap.is_some() { ALERT } else { INK }, w);
+            let cg = line(ui, &count, bold(13.0), if bad { ALERT } else { INK }, w);
             let ng = line(ui, &name, regular(12.5), INK, w - 26.0 - cg.size().x);
             p.galley(pos2(r.left() + 17.0, r.center().y - ng.size().y / 2.0), ng, INK);
             p.galley(pos2(r.right() - 5.0 - cg.size().x, r.center().y - cg.size().y / 2.0), cg, INK);
             if resp.hovered() {
-                self.hover_tag = tag;
+                self.hover_tag = focus;
             }
             resp.on_hover_text(match gap {
+                _ if focus == Some(Focus::Alone) => format!("{n} sans aucun camarade de leur ancienne classe"),
+                _ if focus == Some(Focus::Cumul) && gap.is_none() => format!("{n} élèves avec au moins {CUMUL} besoins"),
                 Some(g) => format!("{name} : {n}, soit environ {} par rapport à une répartition égale", signed(g)),
                 None => format!("{name} : {n}"),
+            });
+        }
+    }
+
+    /// Les quatre paliers de maîtrise côte à côte, du plus fragile au plus solide.
+    fn grade_bar(&mut self, ui: &mut Ui, class: Id, st: &Stats, gap_of: &impl Fn(Option<Focus>) -> Option<i32>, hover: Option<Focus>) {
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+        let p = ui.painter().clone();
+        let max = st.grades.iter().copied().max().unwrap_or(0).max(1) as f32;
+        let w = (area.width() - 12.0) / 4.0;
+        for (i, n) in st.grades.iter().enumerate() {
+            let focus = Some(Focus::Grade(i as u8 + 1));
+            let gap = gap_of(focus);
+            let r = Rect::from_min_size(area.min + vec2(i as f32 * (w + 4.0), 0.0), vec2(w, 38.0));
+            p.rect_filled(r, 4.0, if gap.is_some() { ALERT_SOFT } else if hover == focus { ACCENT_SOFT } else { CARD });
+            let color = if gap.is_some() { ALERT } else { INK };
+            let text = gap.map_or(n.to_string(), |g| format!("{n} ({})", signed(g)));
+            let g = line(ui, &text, bold(13.0), color, w - 4.0);
+            p.galley(pos2(r.center().x - g.size().x / 2.0, r.top() + 2.0), g, INK);
+            let track = Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 17.0), pos2(r.right() - 6.0, r.bottom() - 13.0));
+            p.rect_filled(track, 2.0, LINE);
+            p.rect_filled(track.with_max_x(track.left() + track.width() * *n as f32 / max), 2.0, if gap.is_some() { ALERT } else { ACCENT });
+            steps(&p, pos2(r.center().x, r.bottom() - 2.0), i as u8 + 1, MUTED);
+            let resp = ui.interact(r, EId::unique(("palier", class, i)), Sense::hover());
+            if resp.hovered() {
+                self.hover_tag = focus;
+            }
+            resp.on_hover_text(match gap {
+                Some(g) => format!("Maîtrise {} : {n}, soit environ {} par rapport à une répartition égale", GRADES[i].to_lowercase(), signed(g)),
+                None => format!("Maîtrise {} : {n}", GRADES[i].to_lowercase()),
             });
         }
     }
@@ -602,7 +715,7 @@ impl Doc {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn card(&mut self, ui: &mut Ui, r: Rect, s: &Student, level: &Level, broken: bool, hover: Option<Id>, order: &[Id], acts: &mut Vec<Act>) {
+    fn card(&mut self, ui: &mut Ui, r: Rect, s: &Student, level: &Level, broken: bool, alone: bool, hover: Option<Focus>, order: &[Id], acts: &mut Vec<Act>) {
         let resp = ui.interact(r, EId::unique(("eleve", s.id)), Sense::click_and_drag());
         let group = || if self.sel.contains(&s.id) { self.sel.iter().copied().collect() } else { vec![s.id] };
         // Sur une machine lente, l'appui et un grand mouvement peuvent tomber dans la même image :
@@ -636,8 +749,11 @@ impl Doc {
         });
 
         let selected = self.sel.contains(&s.id);
+        let lock = level.scenario().locked.get(&s.id);
+        let count = needs(s, &self.h.get().tags);
+        let grade = s.grade.filter(|_| !self.hide_tags);
         let moving = egui::DragAndDrop::payload::<Dragged>(ui.ctx()).is_some_and(|d| d.0.contains(&s.id));
-        let dim = moving || hover.is_some_and(|t| !s.tags.contains(&t));
+        let dim = moving || hover.is_some_and(|f| !f.shows(s, &self.h.get().tags, alone));
         let old = ui.painter().opacity();
         if dim {
             ui.multiply_opacity(0.3);
@@ -658,10 +774,16 @@ impl Doc {
             let ph = Rect::from_min_size(r.min + vec2(3.0, 3.0), vec2(32.0, 36.0));
             self.portrait(ui, ph, s, CornerRadius::same(5));
             let x = ph.right() + 7.0;
-            let g = line(ui, &s.name(), bold(13.0), INK, r.right() - x - 6.0);
+            let g = line(ui, &s.name(), bold(13.0), INK, r.right() - x - 6.0 - if grade.is_some() { 24.0 } else { 0.0 } - if lock.is_some() { 16.0 } else { 0.0 });
             let y = if tags.is_empty() { r.center().y - g.size().y / 2.0 } else { r.top() + 4.0 };
             p.galley(pos2(x, y), g, INK);
             chips(ui, &tags, Rect::from_min_max(pos2(x, r.top() + 22.0), r.max - vec2(5.0, 3.0)), 1);
+            if let Some(g) = grade {
+                steps(&p, pos2(r.right() - 17.0, r.top() + 18.0), g, INK);
+            }
+            if lock.is_some() {
+                padlock(&p, pos2(r.right() - if grade.is_some() { 38.0 } else { 14.0 }, r.top() + 12.0));
+            }
         } else {
             let round = CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
             let ph = Rect::from_min_size(r.min + vec2(2.0, 2.0), vec2(r.width() - 4.0, r.width() * 0.95));
@@ -671,6 +793,23 @@ impl Doc {
                 let b = Rect::from_min_size(ph.min + vec2(4.0, 4.0), g.size() + vec2(8.0, 2.0));
                 p.rect_filled(b, 4.0, Color32::from_white_alpha(225));
                 p.galley(b.min + vec2(4.0, 1.0), g, INK);
+            }
+            let badge = |b: Rect| p.rect_filled(b, 4.0, Color32::from_white_alpha(225));
+            if let Some(g) = grade {
+                let b = Rect::from_min_size(ph.max - vec2(29.0, 18.0), vec2(25.0, 14.0));
+                badge(b);
+                steps(&p, b.center_bottom() - vec2(0.0, 2.0), g, INK);
+            }
+            if count >= CUMUL && !self.hide_tags {
+                let g = line(ui, &format!("{count} besoins"), bold(11.0), INK, r.width() - 40.0);
+                let b = Rect::from_min_size(pos2(ph.left() + 4.0, ph.bottom() - 20.0), g.size() + vec2(8.0, 2.0));
+                badge(b);
+                p.galley(b.min + vec2(4.0, 1.0), g, INK);
+            }
+            if lock.is_some() {
+                let c = pos2(ph.right() - 11.0, ph.top() + if broken && !self.hide_tags { 32.0 } else { 12.0 });
+                badge(Rect::from_center_size(c, vec2(16.0, 18.0)));
+                padlock(&p, c);
             }
             let w = r.width() - 12.0;
             p.galley(pos2(r.left() + 6.0, ph.bottom() + 3.0), line(ui, &s.last, bold(13.0), INK, w), INK);
@@ -689,6 +828,15 @@ impl Doc {
                 ui.label(strong(s.name()));
                 if !tags.is_empty() {
                     ui.label(tags.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(", "));
+                }
+                if let Some(g) = grade {
+                    ui.label(format!("Maîtrise {}", GRADES[g.clamp(1, 4) as usize - 1].to_lowercase()));
+                }
+                if alone {
+                    ui.colored_label(ALERT, format!("Sans aucun camarade de {}", s.origin));
+                }
+                if let Some(why) = lock {
+                    ui.label(if why.is_empty() { "Verrouillé".into() } else { format!("Verrouillé : {why}") });
                 }
                 for l in level.links.iter().filter(|l| l.a == s.id || l.b == s.id) {
                     ui.label(describe(level, l));
@@ -733,7 +881,22 @@ impl Doc {
 pub fn describe(level: &Level, l: &Link) -> String {
     let n = |id| level.student(id).map_or("?".into(), Student::name);
     let k = if l.kind == LinkKind::Separate { "À séparer" } else { "À garder ensemble" };
-    format!("{k} : {} et {}", n(l.a), n(l.b))
+    let why = if l.reason.is_empty() { String::new() } else { format!(" ({})", l.reason) };
+    format!("{k} : {} et {}{why}", n(l.a), n(l.b))
+}
+
+/// Quatre marches, remplies jusqu'au palier atteint : lisible sans la couleur.
+fn steps(p: &egui::Painter, bottom: Pos2, grade: u8, color: Color32) {
+    for i in 0..4u8 {
+        let x = bottom.x - 10.0 + i as f32 * 5.0;
+        let r = Rect::from_min_max(pos2(x, bottom.y - 3.0 - i as f32 * 2.2), pos2(x + 4.0, bottom.y));
+        p.rect_filled(r, 0.5, if i < grade { color } else { LINE });
+    }
+}
+
+fn padlock(p: &egui::Painter, c: Pos2) {
+    p.circle_stroke(c - vec2(0.0, 2.0), 3.2, Stroke::new(1.6, INK));
+    p.rect_filled(Rect::from_center_size(c + vec2(0.0, 2.5), vec2(10.0, 7.5)), 1.5, INK);
 }
 
 /// Étiquettes sur `max` lignes au plus, puis « +n ».

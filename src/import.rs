@@ -12,11 +12,12 @@ pub enum Field {
     Gender,
     Birth,
     Origin,
+    Grade,
     Tags,
 }
 
 impl Field {
-    pub const ALL: [(Field, &'static str); 8] = [
+    pub const ALL: [(Field, &'static str); 9] = [
         (Field::Ignore, "Ignorer"),
         (Field::FullName, "Nom et prénom"),
         (Field::Last, "Nom"),
@@ -24,6 +25,7 @@ impl Field {
         (Field::Gender, "Sexe"),
         (Field::Birth, "Date de naissance"),
         (Field::Origin, "Classe actuelle"),
+        (Field::Grade, "Maîtrise (1 à 4)"),
         (Field::Tags, "Tags"),
     ];
     pub fn label(self) -> &'static str {
@@ -67,6 +69,8 @@ fn guess_field(h: &str) -> Field {
         Field::Birth
     } else if n == "classe" || n == "classes" || n == "division" || n == "classe actuelle" {
         Field::Origin
+    } else if has("maitrise") || n == "palier" {
+        Field::Grade
     } else if n == "tags" || n == "tag" {
         Field::Tags
     } else {
@@ -143,6 +147,14 @@ fn gender(s: &str) -> Option<Gender> {
     }
 }
 
+fn grade(s: &str) -> Option<u8> {
+    let n = norm(s);
+    if let Ok(g) = n.parse::<u8>() {
+        return (1..=4).contains(&g).then_some(g);
+    }
+    ["insuffisant", "fragile", "satisfaisant", "tres bon"].iter().position(|g| n.contains(g)).map(|i| i as u8 + 1)
+}
+
 pub fn has_name(fields: &[Field]) -> bool {
     fields.iter().any(|f| matches!(f, Field::FullName | Field::Last))
 }
@@ -176,6 +188,7 @@ fn merge(p: &mut Project, level: usize, mut s: Student, seen: &mut Vec<Id>) -> (
             (e.last, e.first) = (s.last, s.first);
         }
         e.gender = s.gender.or(e.gender);
+        e.grade = s.grade.or(e.grade);
         if !s.birth.is_empty() {
             e.birth = s.birth;
         }
@@ -228,6 +241,7 @@ pub fn apply(p: &mut Project, level: usize, t: &Table) -> Report {
                 Field::Last => s.last = v,
                 Field::First => s.first = v,
                 Field::Gender => s.gender = gender(cell),
+                Field::Grade => s.grade = grade(cell),
                 Field::Birth => s.birth = v,
                 Field::Origin => s.origin = v,
                 Field::Tags => tags.extend(cell.split([',', ';', '/']).map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned)),
@@ -294,6 +308,15 @@ mod tests {
         let s = &p.levels[0].students[0];
         assert_eq!((s.last.as_str(), s.first.as_str(), s.tags.len()), ("DE LA TOUR", "Jean-Marc", 2));
         assert_eq!(split_name("Jean DUPONT"), ("DUPONT".into(), "Jean".into()));
+    }
+
+    #[test]
+    fn maitrise_en_chiffre_ou_en_mots() {
+        let t = parse("Nom;Prénom;Maîtrise\nA;Léa;1\nB;Tom;Très bonne\nC;Zoé;12\n");
+        let mut p = project();
+        apply(&mut p, 0, &t);
+        let g: Vec<_> = p.levels[0].students.iter().map(|s| s.grade).collect();
+        assert_eq!(g, [Some(1), Some(4), None]);
     }
 
     #[test]
