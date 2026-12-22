@@ -51,7 +51,7 @@ pub fn is_image(p: &Path) -> bool {
 
 /// Recadre au format portrait 3:4 (haut de l'image privilégié) et réduit à 240 × 320.
 pub fn shrink(bytes: &[u8]) -> Result<Arc<ByteBuf>, String> {
-    use image::{DynamicImage, ImageDecoder, ImageReader, imageops::FilterType};
+    use image::{DynamicImage, ImageDecoder, ImageReader};
     let err = |e: image::ImageError| format!("image illisible ({e})");
     let mut dec = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -61,6 +61,12 @@ pub fn shrink(bytes: &[u8]) -> Result<Arc<ByteBuf>, String> {
     let orientation = dec.orientation().map_err(err)?;
     let mut img = DynamicImage::from_decoder(dec).map_err(err)?;
     img.apply_orientation(orientation);
+    portrait(img)
+}
+
+/// Même recadrage pour une image déjà décodée.
+pub fn portrait(img: image::DynamicImage) -> Result<Arc<ByteBuf>, String> {
+    use image::imageops::FilterType;
     let (w, h) = (img.width(), img.height());
     let (cw, ch) = if w * 4 > h * 3 { ((h * 3 / 4).max(1), h) } else { (w, (w * 4 / 3).clamp(1, h)) };
     let img = img
@@ -68,7 +74,7 @@ pub fn shrink(bytes: &[u8]) -> Result<Arc<ByteBuf>, String> {
         .resize_exact(240, 320, FilterType::Triangle)
         .to_rgb8();
     let mut out = vec![];
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&img).map_err(err)?;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&img).map_err(|e| e.to_string())?;
     Ok(Arc::new(ByteBuf::from(out)))
 }
 

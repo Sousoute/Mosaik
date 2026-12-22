@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::photos::{self, Loaded};
 use crate::saver::Saver;
 use crate::store::Vault;
+use crate::trombi::{self, Entry};
 use crate::{demo, export, import};
 use dialogs::Dialog;
 use eframe::egui::{self, Key, Modifiers};
@@ -22,6 +23,8 @@ enum Msg {
     OpenPath(PathBuf),
     Opened(Result<(Vault, Project), String>),
     List(Result<String, String>),
+    /// Élèves lus, et fichiers en échec.
+    Trombi(Vec<Entry>, Vec<String>),
     Photos(Loaded),
     OnePhoto(Id, Result<Arc<serde_bytes::ByteBuf>, String>),
     CopyPath(PathBuf),
@@ -205,6 +208,10 @@ impl Doc {
             Msg::List(Ok(text)) => self.dialog = Some(Dialog::Import(import::parse(&text))),
             Msg::List(Err(e)) | Msg::Exported(Err(e)) | Msg::OnePhoto(_, Err(e)) => self.fail(e),
             Msg::Exported(Ok(p)) => self.say(format!("Classes exportées dans {}", p.display())),
+            Msg::Trombi(entries, problems) if entries.is_empty() => {
+                self.fail(format!("Trombinoscope non lu. {}", problems.join(" ; ")))
+            }
+            Msg::Trombi(entries, problems) => self.dialog = Some(Dialog::Trombi { entries, problems }),
             Msg::Photos(l) => {
                 let n = l.photos.len();
                 self.h.edit(|p| {
@@ -249,6 +256,9 @@ impl Doc {
         }
         if files.iter().all(|f| f.is_dir() || photos::is_image(f)) {
             self.load_photos(files);
+        } else if files.iter().all(|f| is_pdf(f)) {
+            self.busy = true;
+            self.jobs.run(move || read_trombis(&files));
         } else {
             self.read_list(files[0].clone());
         }
@@ -271,6 +281,16 @@ impl Doc {
         self.jobs.run(|| {
             match rfd::FileDialog::new().set_title("Liste exportée de Pronote").add_filter("Liste CSV ou texte", &["csv", "txt", "tsv"]).pick_file() {
                 Some(f) => Msg::List(read_list(&f)),
+                None => Msg::Cancelled(false),
+            }
+        });
+    }
+
+    fn pick_trombis(&mut self) {
+        self.busy = true;
+        self.jobs.run(|| {
+            match rfd::FileDialog::new().set_title("Trombinoscopes Pronote").add_filter("PDF", &["pdf"]).pick_files() {
+                Some(f) => read_trombis(&f),
                 None => Msg::Cancelled(false),
             }
         });
@@ -347,10 +367,25 @@ impl Doc {
     }
 }
 
+fn is_pdf(f: &std::path::Path) -> bool {
+    f.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+fn read_trombis(files: &[PathBuf]) -> Msg {
+    let (mut entries, mut problems) = (vec![], vec![]);
+    for f in files {
+        match std::fs::read(f).map_err(|e| e.to_string()).and_then(trombi::load) {
+            Ok(v) => entries.extend(v),
+            Err(e) => problems.push(format!("{} : {e}", f.file_name().unwrap_or_default().to_string_lossy())),
+        }
+    }
+    Msg::Trombi(entries, problems)
+}
+
 fn read_list(f: &std::path::Path) -> Result<String, String> {
     let bytes = std::fs::read(f).map_err(|e| format!("Lecture impossible : {e}"))?;
     if bytes.starts_with(b"PK") || bytes.starts_with(&[0xd0, 0xcf]) || bytes.starts_with(b"%PDF") {
-        return Err("C'est un classeur ou un PDF. Exportez la liste en CSV, ou copiez le tableau et utilisez « Coller une liste ».".into());
+        return Err("Ce fichier n'est pas un CSV. Pour un classeur, copiez le tableau et utilisez « Coller une liste » ; pour un PDF, « Trombinoscope Pronote ».".into());
     }
     if bytes.starts_with(b"REPART") || (bytes.contains(&0) && encoding_rs::Encoding::for_bom(&bytes).is_none()) {
         return Err("Ce fichier n'est pas une liste d'élèves.".into());

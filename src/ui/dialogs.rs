@@ -3,11 +3,13 @@ use super::board::{describe, signed};
 use super::theme::*;
 use crate::import::{self, Field, Table};
 use crate::model::*;
+use crate::trombi::{Entry, is_cut};
 use eframe::egui::{self, CornerRadius, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
 pub enum Dialog {
     Paste(String),
     Import(Table),
+    Trombi { entries: Vec<Entry>, problems: Vec<String> },
     Student { draft: Box<Student>, new_tag: String },
     Tags(Vec<Tag>, String),
     NewLevel { name: String, classes: usize, capacity: usize },
@@ -51,6 +53,7 @@ impl Doc {
         let width = match d {
             Dialog::Import(_) => 860.0,
             Dialog::Scenarios => 1000.0,
+            Dialog::Trombi { .. } => 780.0,
             Dialog::Paste(_) => 700.0,
             Dialog::Student { .. } | Dialog::Tags(..) | Dialog::Report { .. } => 560.0,
             _ => 380.0,
@@ -83,6 +86,7 @@ impl Doc {
                 !no
             }
             Dialog::Import(t) => self.import(ui, t),
+            Dialog::Trombi { entries, problems } => self.trombi(ui, entries, problems),
             Dialog::Student { draft, new_tag } => self.student(ui, draft, new_tag),
             Dialog::Tags(tags, new) => self.tags(ui, tags, new),
             Dialog::NewLevel { name, classes, capacity } => {
@@ -213,6 +217,78 @@ impl Doc {
                 keep
             }
         }
+    }
+
+    fn trombi(&mut self, ui: &mut Ui, entries: &mut [Entry], problems: &[String]) -> bool {
+        let mut classes: Vec<(String, usize)> = vec![];
+        for e in entries.iter() {
+            match classes.iter_mut().find(|c| c.0 == e.class) {
+                Some(c) => c.1 += 1,
+                None => classes.push((e.class.clone(), 1)),
+            }
+        }
+        ui.label(title(format!("{} élèves trouvés", entries.len())));
+        let list: Vec<String> = classes
+            .iter()
+            .map(|(c, n)| format!("{} : {n}", if c.is_empty() { "classe non indiquée" } else { c }))
+            .collect();
+        ui.label(list.join("   "));
+        for p in problems {
+            ui.colored_label(ALERT, format!("Fichier non lu : {p}"));
+        }
+        let cut = entries.iter().filter(|e| is_cut(&e.name)).count();
+        if cut > 0 {
+            ui.colored_label(ALERT, format!("{cut} noms coupés par Pronote (« … »), en tête de liste : complétez-les ici ou plus tard."));
+        }
+        let bare = entries.iter().filter(|e| e.photo.is_none()).count();
+        if bare > 0 {
+            ui.label(format!("{bare} élèves sans photo."));
+        }
+        ui.label("Vérifiez que chaque photo correspond au nom.");
+        // L'ordre est figé à l'ouverture : compléter un nom ne doit pas faire sauter la liste.
+        let key = ui.scope_id().with(("ordre", entries.as_ptr() as usize));
+        let order: Vec<usize> = ui.data_mut(|d| {
+            d.get_temp_mut_or_insert_with(key, || {
+                let mut o: Vec<usize> = (0..entries.len()).collect();
+                o.sort_by_key(|i| !is_cut(&entries[*i].name));
+                o
+            })
+            .clone()
+        });
+        let per = 3;
+        let w = ui.available_width() / per as f32 - 10.0;
+        ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show_rows(ui, 76.0, order.len().div_ceil(per), |ui, rows| {
+            for row in rows {
+                ui.horizontal(|ui| {
+                    for &i in order.iter().skip(row * per).take(per) {
+                        ui.allocate_ui(vec2(w, 76.0), |ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(54.0, 72.0), Sense::hover());
+                            let (last, first) = import::split_name(&entries[i].name);
+                            // Identifiant provisoire, hors de ceux du fichier.
+                            let s = Student { id: Id::MAX - i as Id, last, first, photo: entries[i].photo.clone(), ..Default::default() };
+                            self.portrait(ui, r, &s, CornerRadius::same(5));
+                            ui.vertical(|ui| {
+                                let color = if is_cut(&entries[i].name) { ALERT } else { INK };
+                                ui.add(TextEdit::singleline(&mut entries[i].name).text_color(color).desired_width(w - 76.0));
+                                ui.label(muted(&entries[i].class));
+                            });
+                        });
+                    }
+                });
+            }
+        });
+        let level = self.lv().map_or(String::new(), |l| l.name.clone());
+        ui.label(muted("Un élève déjà présent est mis à jour : ses tags et sa place sont conservés. Le trombinoscope n'indique pas le sexe : sélectionnez des cartes, puis « Sexe »."));
+        let (go, no) = buttons(ui, &format!("Importer dans « {level} »"), true);
+        if go {
+            let i = self.level;
+            let r = self.h.edit(|p| import::apply_trombi(p, i, entries));
+            self.say(format!("{} élèves ajoutés, {} mis à jour.", r.added, r.updated));
+        }
+        if go || no {
+            self.textures.retain(|id, _| *id < Id::MAX / 2);
+        }
+        !(go || no)
     }
 
     fn import(&mut self, ui: &mut Ui, t: &mut Table) -> bool {

@@ -8,12 +8,12 @@ Tout reste sur l'ordinateur, dans un fichier chiffré (`.repart`). Mosaïk n'est
 
 ## Lancer
 Télécharger l'AppImage depuis la page *Releases*. Prévu pour Zorin OS 16 ou plus récent, Ubuntu 20.04+, Debian 11+ (PC 64 bits).
-Rendre `Mosaik-1.0.0-x86_64.AppImage` exécutable (clic droit > Propriétés, ou `chmod +x`), puis double-cliquer.
-S'il ne démarre pas faute de FUSE : `./Mosaik-1.0.0-x86_64.AppImage --appimage-extract-and-run`.
+Rendre `Mosaik-<version>-x86_64.AppImage` exécutable (clic droit > Propriétés, ou `chmod +x`), puis double-cliquer.
+S'il ne démarre pas faute de FUSE : `./Mosaik-<version>-x86_64.AppImage --appimage-extract-and-run`.
 
 ## En bref
 1. Créer un fichier, choisir un mot de passe. **Il n'existe aucun moyen de le retrouver.**
-2. Créer un niveau, puis *Importer* la liste Pronote (CSV ou copier-coller) et le dossier de photos.
+2. Créer un niveau, puis *Importer* les trombinoscopes Pronote : un PDF par classe, imprimé depuis le navigateur. À défaut, une liste CSV ou copiée-collée et un dossier de photos.
 3. Glisser les cartes. Ctrl+clic ou Maj+clic pour en déplacer plusieurs ; double-clic pour la fiche.
 4. *Dupliquer* pour tester une variante, *Comparer* pour départager.
 
@@ -22,7 +22,7 @@ L'état du fichier à sa dernière ouverture est conservé à côté, en `.repar
 Les exports CSV, eux, ne sont pas chiffrés.
 
 ## Développer
-`cargo test` ; `packaging/build.sh` fabrique l'AppImage.
+`cargo test` ; `node tests/trombi.js` régénère le trombinoscope fictif des tests ; `packaging/build.sh` fabrique l'AppImage.
 
 Pour publier une version : changer `version` dans `Cargo.toml`, écrire `docs/versions/<version>.md`, puis envoyer sur `main`. GitHub lance les tests, fabrique l'AppImage et publie la version.
 

@@ -199,6 +199,9 @@ impl Doc {
 
     fn tools(&mut self, ui: &mut Ui) {
         ui.menu_button("Importer", |ui| {
+            if ui.button("Trombinoscope Pronote (PDF)…").clicked() {
+                self.pick_trombis();
+            }
             if ui.button("Liste Pronote (fichier CSV)…").clicked() {
                 self.pick_list();
             }
@@ -340,6 +343,15 @@ impl Doc {
                         }
                     });
                 }
+                ui.menu_button("Sexe", |ui| {
+                    for (n, g) in [("Fille", Some(Gender::F)), ("Garçon", Some(Gender::G)), ("Non renseigné", None)] {
+                        if ui.button(n).clicked() {
+                            self.edit_level(|l| {
+                                l.students.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.gender = g);
+                            });
+                        }
+                    }
+                });
                 if ids.len() > 1 {
                     if ui.button("À séparer").clicked() {
                         self.edit_level(|l| l.link(&ids, LinkKind::Separate));
@@ -463,8 +475,12 @@ impl Doc {
         }
         ui.add_space(4.0);
         if level.students.is_empty() && class.is_none() {
-            ui.label("Importez la liste des élèves depuis Pronote pour commencer.");
-            if ui.add(primary("Coller une liste")).clicked() {
+            ui.label("Importez les trombinoscopes Pronote de ce niveau (PDF), toutes les classes à la fois.");
+            if ui.add(primary("Choisir les PDF")).clicked() {
+                self.pick_trombis();
+            }
+            ui.label(muted("Ou une liste, sans photos :"));
+            if ui.button("Coller une liste").clicked() {
                 acts.push(Act::Open(Dialog::Paste(String::new())));
             }
             if ui.button("Choisir un fichier CSV").clicked() {

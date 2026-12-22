@@ -7,6 +7,7 @@ mod photos;
 mod saver;
 mod store;
 mod text;
+mod trombi;
 mod ui;
 
 use eframe::egui;

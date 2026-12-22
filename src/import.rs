@@ -1,6 +1,7 @@
 //! Import d'une liste d'élèves (CSV Pronote ou tableau collé).
 use crate::model::{Gender, Id, Project, Student};
 use crate::text::{norm, tokens};
+use crate::trombi::{Entry, is_cut};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -146,6 +147,72 @@ pub fn has_name(fields: &[Field]) -> bool {
     fields.iter().any(|f| matches!(f, Field::FullName | Field::Last))
 }
 
+/// Deux écritures du même nom, dont l'une a pu être coupée par Pronote (« MARTIN Jean-… »).
+fn cut_match(a: &str, b: &str) -> bool {
+    let (cut, full) = if is_cut(a) { (a, b) } else { (b, a) };
+    let start = norm(cut.split('…').next().unwrap_or(""));
+    is_cut(cut) && start.len() >= 5 && norm(full).starts_with(&start)
+}
+
+/// Met à jour l'élève déjà présent, ou l'ajoute (vrai). `seen` : élèves déjà traités dans ce lot.
+fn merge(p: &mut Project, level: usize, mut s: Student, seen: &mut Vec<Id>) -> (Id, bool) {
+    let key = norm(&s.name());
+    let differ = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && a != b;
+    let candidate = |e: &Student| {
+        !seen.contains(&e.id)
+            && !differ(&e.birth, &s.birth)
+            // Sans date de naissance, seule la classe actuelle distingue deux homonymes.
+            && ((!e.birth.is_empty() && e.birth == s.birth) || !differ(&e.origin, &s.origin))
+    };
+    let all = &p.levels[level].students;
+    let same = all.iter().position(|e| candidate(e) && norm(&e.name()) == key).or_else(|| {
+        let mut near = all.iter().enumerate().filter(|(_, e)| candidate(e) && cut_match(&e.name(), &s.name()));
+        // Plusieurs possibilités : on ne devine pas.
+        near.next().filter(|_| near.next().is_none()).map(|(i, _)| i)
+    });
+    let id = if let Some(k) = same {
+        let e = &mut p.levels[level].students[k];
+        if is_cut(&e.name()) && !is_cut(&s.name()) {
+            (e.last, e.first) = (s.last, s.first);
+        }
+        e.gender = s.gender.or(e.gender);
+        if !s.birth.is_empty() {
+            e.birth = s.birth;
+        }
+        if !s.origin.is_empty() {
+            e.origin = s.origin;
+        }
+        if s.photo.is_some() {
+            e.photo = s.photo;
+        }
+        e.tags.extend(s.tags);
+        e.id
+    } else {
+        s.id = p.new_id();
+        let id = s.id;
+        p.levels[level].students.push(s);
+        id
+    };
+    seen.push(id);
+    (id, same.is_none())
+}
+
+/// Élèves lus dans un ou plusieurs trombinoscopes.
+pub fn apply_trombi(p: &mut Project, level: usize, entries: &[Entry]) -> Report {
+    let (mut rep, mut seen) = (Report::default(), vec![]);
+    for e in entries.iter().filter(|e| !e.name.trim().is_empty()) {
+        let (last, first) = split_name(&e.name);
+        let s = Student { last, first, origin: e.class.clone(), photo: e.photo.clone(), ..Default::default() };
+        if merge(p, level, s, &mut seen).1 {
+            rep.added += 1;
+        } else {
+            rep.updated += 1;
+        }
+    }
+    p.levels[level].sort();
+    rep
+}
+
 pub fn apply(p: &mut Project, level: usize, t: &Table) -> Report {
     let mut rep = Report::default();
     let mut seen: Vec<Id> = vec![];
@@ -177,32 +244,10 @@ pub fn apply(p: &mut Project, level: usize, t: &Table) -> Report {
         seen_rows.push(row);
         s.tags = tags.iter().map(|n| p.add_tag(n)).collect();
 
-        let key = norm(&s.name());
-        let differ = |a: &str, b: &str| !a.is_empty() && !b.is_empty() && a != b;
-        let same = p.levels[level].students.iter().position(|e| {
-            !seen.contains(&e.id)
-                && norm(&e.name()) == key
-                && !differ(&e.birth, &s.birth)
-                // Sans date de naissance, seule la classe actuelle distingue deux homonymes.
-                && ((!e.birth.is_empty() && e.birth == s.birth) || !differ(&e.origin, &s.origin))
-        });
-        if let Some(k) = same {
-            let e = &mut p.levels[level].students[k];
-            e.gender = s.gender.or(e.gender);
-            if !s.birth.is_empty() {
-                e.birth = s.birth;
-            }
-            if !s.origin.is_empty() {
-                e.origin = s.origin;
-            }
-            e.tags.extend(s.tags);
-            seen.push(e.id);
-            rep.updated += 1;
-        } else {
-            s.id = p.new_id();
-            seen.push(s.id);
-            p.levels[level].students.push(s);
+        if merge(p, level, s, &mut seen).1 {
             rep.added += 1;
+        } else {
+            rep.updated += 1;
         }
     }
     p.levels[level].sort();
@@ -271,6 +316,26 @@ mod tests {
         let s = p.levels[0].student(id).unwrap();
         assert!(s.tags.contains(&tag) && s.origin == "4C");
         assert_eq!(p.levels[0].scenario().placement[&id], class);
+    }
+
+    #[test]
+    fn trombinoscope_puis_liste_complete() {
+        let e = |name: &str| Entry { name: name.into(), class: "4A".into(), photo: Some(Default::default()) };
+        let mut p = project();
+        let lot = [e("DURAND Léa"), e("MOREAU Jean-…"), e("PETIT Hugo")];
+        assert_eq!(apply_trombi(&mut p, 0, &lot).added, 3);
+        let id = p.levels[0].students[1].id;
+        // Un CSV complète le nom coupé et le sexe, sans doublon ni perte de photo.
+        let r = apply(&mut p, 0, &parse("Nom;Prénom;Sexe;Classe\nMOREAU;Jean-Baptiste;M;4A\n"));
+        assert_eq!((r.added, r.updated), (0, 1));
+        let s = p.levels[0].student(id).unwrap();
+        assert!(s.first == "Jean-Baptiste" && s.gender == Some(Gender::G) && s.photo.is_some());
+        // Réimporter le trombinoscope ne recoupe pas le nom.
+        assert_eq!(apply_trombi(&mut p, 0, &lot).updated, 3);
+        assert_eq!(p.levels[0].student(id).unwrap().first, "Jean-Baptiste");
+        // Deux élèves possibles : on ne choisit pas au hasard.
+        apply(&mut p, 0, &parse("Nom;Prénom;Classe\nMOREAU;Jean-Paul;4A\n"));
+        assert_eq!(apply_trombi(&mut p, 0, &lot[1..2]).added, 1);
     }
 
     #[test]
