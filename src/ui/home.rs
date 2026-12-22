@@ -24,6 +24,21 @@ fn recent_file() -> Option<PathBuf> {
     Some(base.join("mosaik/dernier-fichier"))
 }
 
+fn calm_file() -> Option<PathBuf> {
+    Some(recent_file()?.with_file_name("animations-reduites"))
+}
+
+pub fn calm() -> bool {
+    calm_file().is_some_and(|f| f.exists())
+}
+
+pub fn set_calm(on: bool) {
+    if let Some(f) = calm_file() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = if on { std::fs::write(f, "") } else { std::fs::remove_file(f) };
+    }
+}
+
 pub fn remember(p: &Path) {
     if let Some(f) = recent_file() {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
@@ -60,7 +75,11 @@ impl Home {
         let mut demo = false;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::Area::new(egui::Id::unique("accueil")).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ui.ctx(), |ui| {
-                egui::Frame::new().fill(CARD).corner_radius(12).inner_margin(32).show(ui, |ui| {
+                let size: Option<egui::Rect> = ui.data(|d| d.get_temp(egui::Id::unique("accueil-cadre")));
+                if let Some(r) = size {
+                    super::glass::panel(ui.painter(), r, 28.0, 0.25);
+                }
+                let r = egui::Frame::new().inner_margin(36).show(ui, |ui| {
                     ui.set_width(430.0);
                     ui.label(egui::RichText::new("Mosaïk").font(bold(32.0)));
                     ui.label("Composer les classes, élève par élève");
@@ -69,6 +88,10 @@ impl Home {
                         ui.colored_label(ALERT, e);
                     }
                 });
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique("accueil-cadre"), r.response.rect));
+                if size != Some(r.response.rect) {
+                    ui.ctx().request_repaint();
+                }
             });
         });
         demo

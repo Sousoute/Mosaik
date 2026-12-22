@@ -1,17 +1,24 @@
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontFamily, FontId, Stroke, vec2};
 use std::sync::Arc;
 
-// Bureau gris-bleu, cartes blanches, encre violette, marge rouge de cahier.
-pub const DESK: Color32 = Color32::from_rgb(222, 229, 236);
-pub const COLUMN: Color32 = Color32::from_rgb(241, 244, 248);
-pub const CARD: Color32 = Color32::WHITE;
-pub const INK: Color32 = Color32::from_rgb(33, 35, 56);
-pub const MUTED: Color32 = Color32::from_rgb(92, 99, 118);
-pub const LINE: Color32 = Color32::from_rgb(200, 208, 219);
-pub const ACCENT: Color32 = Color32::from_rgb(80, 62, 170);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgb(226, 221, 248);
-pub const ALERT: Color32 = Color32::from_rgb(190, 32, 62);
-pub const ALERT_SOFT: Color32 = Color32::from_rgb(253, 229, 233);
+// Vitrail : encre marine sur verre clair, rouge réservé aux alertes.
+pub const INK: Color32 = Color32::from_rgb(12, 34, 56);
+pub const MUTED: Color32 = Color32::from_rgb(44, 66, 88);
+pub const ACCENT: Color32 = Color32::from_rgb(23, 80, 140);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgb(200, 222, 243);
+pub const ALERT: Color32 = Color32::from_rgb(163, 24, 47);
+pub const GOOD: Color32 = Color32::from_rgb(10, 92, 56);
+/// Fond et encre des quatre paliers de maîtrise.
+pub const RAMP: [(Color32, Color32); 4] = [
+    (Color32::from_rgb(163, 24, 47), Color32::WHITE),
+    (Color32::from_rgb(240, 138, 92), INK),
+    (Color32::from_rgb(109, 179, 230), INK),
+    (Color32::from_rgb(23, 80, 140), Color32::WHITE),
+];
+/// Encre très diluée : fond des boutons, sur le verre comme sur le blanc.
+pub fn tint(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(12, 34, 56, alpha)
+}
 
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
@@ -31,7 +38,7 @@ pub fn muted(s: impl Into<String>) -> egui::RichText {
 
 /// Bouton de l'action principale.
 pub fn primary(s: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(s).font(bold(14.5)).color(Color32::WHITE)).fill(ACCENT)
+    egui::Button::new(egui::RichText::new(s).font(bold(14.5)).color(Color32::WHITE)).fill(INK)
 }
 
 pub fn rgb(c: [u8; 3]) -> Color32 {
@@ -59,6 +66,7 @@ pub fn install(ctx: &egui::Context) {
     b.insert(0, "atk-b".into());
     fonts.families.insert(FontFamily::Name("bold".into()), b);
     ctx.set_fonts(fonts);
+    super::glass::install(ctx);
     ctx.set_theme(egui::Theme::Light);
     ctx.all_styles_mut(|s| {
         use egui::TextStyle::*;
@@ -66,25 +74,35 @@ pub fn install(ctx: &egui::Context) {
         s.text_styles.insert(Button, regular(14.5));
         s.text_styles.insert(Small, regular(12.0));
         s.text_styles.insert(Heading, bold(21.0));
-        s.spacing.button_padding = vec2(10.0, 5.0);
+        s.spacing.button_padding = vec2(12.0, 6.0);
         s.spacing.item_spacing = vec2(8.0, 7.0);
-        s.spacing.interact_size.y = 28.0;
+        s.spacing.interact_size.y = 30.0;
+        s.spacing.menu_margin = egui::Margin::same(8);
+        s.animation_time = 0.16;
         let v = &mut s.visuals;
         *v = egui::Visuals::light();
         v.override_text_color = Some(INK);
-        v.panel_fill = DESK;
-        v.window_fill = Color32::WHITE;
-        v.window_corner_radius = CornerRadius::same(10);
+        v.panel_fill = Color32::TRANSPARENT;
+        v.window_fill = Color32::from_rgb(250, 252, 254);
+        v.window_stroke = Stroke::new(1.0, Color32::WHITE);
+        v.window_corner_radius = CornerRadius::same(18);
+        v.menu_corner_radius = CornerRadius::same(16);
+        v.extreme_bg_color = Color32::from_rgb(232, 238, 244);
+        let shadow = egui::Shadow { offset: [0, 10], blur: 34, spread: 0, color: tint(70) };
+        (v.window_shadow, v.popup_shadow) = (shadow, shadow);
         v.selection.bg_fill = ACCENT_SOFT;
         v.selection.stroke = Stroke::new(1.5, ACCENT);
         v.hyperlink_color = ACCENT;
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-            w.corner_radius = CornerRadius::same(6);
+            w.corner_radius = CornerRadius::same(15);
+            w.bg_stroke = Stroke::NONE;
+            w.expansion = 0.0;
         }
-        v.widgets.inactive.weak_bg_fill = Color32::WHITE;
-        v.widgets.inactive.bg_fill = Color32::from_rgb(214, 220, 230);
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(240, 237, 252);
+        v.widgets.inactive.weak_bg_fill = tint(20);
+        v.widgets.inactive.bg_fill = tint(40);
+        v.widgets.hovered.weak_bg_fill = tint(42);
         v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+        v.widgets.active.weak_bg_fill = tint(64);
+        v.widgets.open.weak_bg_fill = tint(42);
     });
 }

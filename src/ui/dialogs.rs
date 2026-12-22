@@ -142,7 +142,15 @@ impl Doc {
     }
 
     pub fn dialogs(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.dialog.take() else { return };
+        let Some(mut d) = self.dialog.take() else {
+            self.fade = 0.0;
+            return;
+        };
+        self.fade = if self.calm { 1.0 } else { (self.fade + ctx.input(|i| i.stable_dt).min(0.05) / 0.16).min(1.0) };
+        if self.fade < 1.0 {
+            ctx.request_repaint();
+        }
+        let fade = self.fade;
         let mut keep = true;
         let width = match d {
             Dialog::Import(_) => 860.0,
@@ -154,7 +162,8 @@ impl Doc {
             Dialog::Student { .. } | Dialog::Report { .. } => 560.0,
             _ => 380.0,
         };
-        let r = egui::Modal::new(egui::Id::unique("dialogue")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(22).corner_radius(12)).show(ctx, |ui| {
+        let r = egui::Modal::new(egui::Id::unique("dialogue")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(26).corner_radius(24)).backdrop_color(tint((fade * 90.0) as u8)).show(ctx, |ui| {
+            ui.set_opacity(fade);
             ui.set_width(f32::min(width, ctx.content_rect().width() - 60.0));
             keep = self.dialog_body(ui, &mut d);
         });
@@ -383,7 +392,7 @@ impl Doc {
                             let (last, first) = import::split_name(&entries[i].name);
                             // Identifiant provisoire, hors de ceux du fichier.
                             let s = Student { id: Id::MAX - i as Id, last, first, photo: entries[i].photo.clone(), ..Default::default() };
-                            self.portrait(ui, r, &s, CornerRadius::same(5));
+                            self.portrait(&ui.painter().clone(), r, &s, CornerRadius::same(5));
                             ui.vertical(|ui| {
                                 let color = if is_cut(&entries[i].name) { ALERT } else { INK };
                                 ui.add(TextEdit::singleline(&mut entries[i].name).text_color(color).desired_width(w - 76.0));
@@ -473,7 +482,7 @@ impl Doc {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(135.0, 180.0), Sense::hover());
-                self.portrait(ui, r, s, CornerRadius::same(8));
+                self.portrait(&ui.painter().clone(), r, s, CornerRadius::same(8));
                 if ui.button("Choisir une photo…").clicked() {
                     self.pick_photo_for(s.id);
                 }

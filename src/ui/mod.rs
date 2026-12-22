@@ -1,5 +1,6 @@
 mod board;
 mod dialogs;
+mod glass;
 mod home;
 mod theme;
 
@@ -77,7 +78,15 @@ pub struct Doc {
     filter: BTreeSet<Id>,
     hide_tags: bool,
     rows: bool,
-    tile: f32,
+    side: f32,
+    calm: bool,
+    twins: BTreeSet<Id>,
+    glides: HashMap<Id, board::Glide>,
+    /// Niveau et scénario affichés à l'image précédente.
+    shown: (usize, usize),
+    wave: bool,
+    /// Apparition du dialogue ouvert, de 0 à 1.
+    fade: f32,
     hover_tag: Option<board::Focus>,
     dialog: Option<Dialog>,
     notice: Option<(String, bool)>,
@@ -110,7 +119,13 @@ impl App {
             filter: Default::default(),
             hide_tags: false,
             rows: false,
-            tile: 92.0,
+            side: 312.0,
+            calm: home::calm(),
+            twins: Default::default(),
+            glides: Default::default(),
+            shown: (0, 0),
+            wave: false,
+            fade: 0.0,
             hover_tag: None,
             dialog: None,
             notice: None,
@@ -147,6 +162,7 @@ impl eframe::App for App {
             self.receive(m);
         }
         let ctx = ui.ctx().clone();
+        glass::wallpaper(ui.painter());
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         let closing = ctx.input(|i| i.viewport().close_requested());
