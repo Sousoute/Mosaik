@@ -3,11 +3,14 @@ mod dialogs;
 mod glass;
 mod home;
 mod preview;
+mod quick;
 mod splash;
 mod stage;
 mod theme;
+mod tour;
 
 use crate::history::History;
+use crate::lock::Lock;
 use crate::model::*;
 use crate::photos::{self, Loaded};
 use crate::saver::Saver;
@@ -25,7 +28,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 enum Msg {
     NewPath(PathBuf),
     OpenPath(PathBuf),
-    Opened(Result<(Vault, Project), String>),
+    Opened(Result<(Vault, Project, Lock), String>),
     List(Result<String, String>),
     /// Élèves lus, et fichiers en échec.
     Trombi(Vec<Entry>, Vec<String>),
@@ -75,12 +78,19 @@ pub struct Doc {
     h: History,
     /// Absent pour l'exemple fictif.
     saver: Option<Saver>,
+    /// Signale aux autres postes que le fichier est ouvert.
+    lock: Option<Lock>,
+    tour: Option<tour::Tour>,
     level: usize,
     sel: BTreeSet<Id>,
     anchor: Option<Id>,
     search: String,
     filter: BTreeSet<Id>,
     hide_tags: bool,
+    /// Tableau montré sans les élèves dont la présence est incertaine.
+    without: bool,
+    /// Scénario comparé à celui qui est affiché.
+    versus: usize,
     rows: bool,
     side: f32,
     /// Hauteur de la fiche à l'image précédente.
@@ -113,27 +123,34 @@ impl App {
         if let Some(p) = arg {
             if p.exists() { home.ask_open(p) } else { home.ask_new(p) }
         }
-        let splash = if home::calm() { None } else { splash::Splash::new(&cc.egui_ctx) };
+        let splash = if home::flag(home::CALM) { None } else { splash::Splash::new(&cc.egui_ctx) };
         Self { home, doc: None, jobs: Jobs { tx, ctx: cc.egui_ctx.clone() }, rx, splash }
     }
 
-    fn enter(&mut self, p: Project, vault: Option<Vault>) {
+    /// Sans fichier : l'exemple fictif, avec ou sans guide.
+    fn enter(&mut self, p: Project, file: Option<(Vault, Lock)>, guide: bool) {
         let ctx = self.jobs.ctx.clone();
+        let (vault, lock) = file.unzip();
+        let tour = guide.then(|| tour::Tour::new(&p));
         self.doc = Some(Doc {
             h: History::new(p),
             saver: vault.map(|v| Saver::new(v, move || ctx.request_repaint())),
+            lock,
+            tour,
             level: 0,
             sel: Default::default(),
             anchor: None,
             search: String::new(),
             filter: Default::default(),
             hide_tags: false,
+            without: false,
+            versus: usize::MAX,
             rows: false,
             side: 330.0,
             card_h: 40.0,
             aim: None,
             stage: None,
-            calm: home::calm(),
+            calm: home::flag(home::CALM),
             twins: Default::default(),
             glides: Default::default(),
             shown: (0, 0),
@@ -155,9 +172,9 @@ impl App {
             (Msg::NewPath(p), None) => self.home.ask_new(p),
             (Msg::OpenPath(p), None) => self.home.ask_open(p),
             (Msg::Opened(r), None) => match r {
-                Ok((v, p)) => {
+                Ok((v, p, lock)) => {
                     home::remember(&v.path);
-                    self.enter(p, Some(v));
+                    self.enter(p, Some((v, lock)), false);
                 }
                 Err(e) => self.home.fail(e),
             },
@@ -183,8 +200,11 @@ impl App {
             if let Some(p) = dropped.into_iter().find(|p| p.extension().is_some_and(|e| e == "repart")) {
                 self.home.ask_open(p);
             }
-            if self.home.show(ui, &self.jobs) {
-                self.enter(demo::project(), None);
+            if let Some(guide) = self.home.show(ui, &self.jobs) {
+                if guide {
+                    home::set_flag(home::GUIDE, true);
+                }
+                self.enter(demo::project(), None, guide);
             }
             return;
         };
@@ -222,12 +242,19 @@ impl eframe::App for App {
         {
             s.flush(&d.h);
         }
+        // Retire aussitôt le signe « fichier ouvert ».
+        self.doc = None;
     }
 }
 
 impl Doc {
     fn lv(&self) -> Option<&Level> {
         self.h.get().levels.get(self.level)
+    }
+
+    /// Niveau tel qu'on l'affiche : sans les élèves incertains si on l'a demandé.
+    fn seen(&self) -> Option<Level> {
+        self.lv().map(|l| if self.without { l.certain() } else { l.clone() })
     }
 
     fn edit_level<R>(&mut self, f: impl FnOnce(&mut Level) -> R) -> Option<R> {
@@ -301,6 +328,8 @@ impl Doc {
             }
             Msg::CopyPath(p) => {
                 if let Some(s) = &mut self.saver {
+                    let ctx = self.jobs.ctx.clone();
+                    self.lock = Some(Lock::take(&p, move || ctx.request_repaint()));
                     s.switch(p, &self.h);
                     self.say("Vous travaillez maintenant dans la copie.");
                 }
@@ -437,6 +466,9 @@ impl Doc {
         {
             ctx.request_repaint_after(d);
         }
+        if let Some(r) = self.lock.as_ref().and_then(Lock::rival) {
+            self.fail(format!("Ce fichier est aussi ouvert {}. À deux, une seule des versions pourra y être enregistrée : l'autre devra l'être dans une copie.", r.describe()));
+        }
         if self.dialog.is_none() && !ctx.egui_wants_keyboard_input() {
             let cmd = Modifiers::COMMAND;
             if ctx.input_mut(|i| i.consume_key(cmd | Modifiers::SHIFT, Key::Z) || i.consume_key(cmd, Key::Y)) {
@@ -455,29 +487,34 @@ impl Doc {
                 }
             }
             if !self.hide_tags && !self.sel.is_empty() {
-                // Touche physique : sur un clavier français, « 1 » s'écrit « & » sans Maj.
-                let digit = ctx.input(|i| {
-                    i.events.iter().find_map(|e| match e {
-                        egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt => {
-                            [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4].iter().position(|k| k == key || Some(*k) == *physical_key)
-                        }
-                        _ => None,
-                    })
-                });
-                if let Some(d) = digit {
-                    self.grade((d > 0).then_some(d as u8));
+                if let Some(d) = ctx.input(|i| i.events.iter().find_map(digit)) {
+                    self.grade((d > 0).then_some(d));
                 }
             }
         }
         // Annuler peut avoir retiré un niveau, un tag ou des élèves.
         self.level = self.level.min(self.h.get().levels.len().saturating_sub(1));
-        let ids: BTreeSet<Id> = self.lv().map(|l| l.students.iter().map(|s| s.id).collect()).unwrap_or_default();
+        self.without &= self.lv().is_some_and(|l| l.students.iter().any(|s| s.doubt.is_some()));
+        let gone = self.without;
+        let ids: BTreeSet<Id> = self.lv().map(|l| l.students.iter().filter(|s| !gone || s.doubt.is_none()).map(|s| s.id).collect()).unwrap_or_default();
         self.sel.retain(|i| ids.contains(i));
         let tags = &self.h.get().tags;
         self.filter.retain(|f| tags.iter().any(|t| t.id == *f));
 
         self.board(ui);
+        self.tour(&ctx);
         self.dialogs(&ctx);
+    }
+}
+
+/// Chiffre tapé, de 0 à 4. On lit aussi la touche physique : sur un clavier français, « 1 » s'écrit
+/// « & » sans Maj.
+fn digit(e: &egui::Event) -> Option<u8> {
+    match e {
+        egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt => {
+            [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4].iter().position(|k| k == key || Some(*k) == *physical_key).map(|d| d as u8)
+        }
+        _ => None,
     }
 }
 

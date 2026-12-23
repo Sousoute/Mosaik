@@ -1,5 +1,6 @@
 use super::Doc;
 use super::board::{describe, signed};
+use super::quick::Quick;
 use super::theme::*;
 use crate::import::{self, Field, Table};
 use crate::model::*;
@@ -22,6 +23,7 @@ pub enum Dialog {
     Decisions,
     Propose { redo: bool },
     Scenarios,
+    Quick(Quick),
     Report { title: String, intro: String, lines: Vec<String> },
     SaveFailed,
 }
@@ -122,13 +124,17 @@ impl Doc {
             n => format!("Tout recomposer, sauf les {n} élèves verrouillés"),
         });
         ui.add_space(6.0);
-        ui.label("Sont pris en compte : effectifs, filles et garçons, maîtrise, besoins cumulés, tags « À répartir », liens et camarades de l'ancienne classe.");
-        let missing = |n: usize, what: &str| (n > 0 && total > 0).then(|| format!("{what} non renseigné pour {n} élèves sur {total}."));
+        ui.label("Sont pris en compte : effectifs, filles et garçons, maîtrise, besoins cumulés, tags « À répartir », présences incertaines, liens et camarades de l'ancienne classe.");
+        let missing = |n: usize, what: &str| (n > 0 && total > 0).then(|| format!("{what} non renseigné pour {n} élève{} sur {total}.", if n > 1 { "s" } else { "" }));
         let gaps = [
             missing(l.students.iter().filter(|s| s.gender.is_none()).count(), "Sexe"),
             missing(l.students.iter().filter(|s| s.grade.is_none()).count(), "Niveau de maîtrise"),
         ];
         gaps.iter().flatten().for_each(|g| drop(ui.colored_label(ALERT, g)));
+        if !self.hide_tags && gaps.iter().flatten().next().is_some() && ui.button("Compléter avec la saisie rapide").clicked() {
+            self.dialog = Some(Dialog::Quick(Quick::new(l, &Default::default())));
+            return false;
+        }
         let grouped: Vec<&str> = self.h.get().tags.iter().filter(|t| !t.balance && l.students.iter().any(|s| s.tags.contains(&t.id))).map(|t| t.name.as_str()).collect();
         if !grouped.is_empty() {
             ui.label(format!("Non regroupés : {}. Placez d'abord ces élèves dans leur classe et verrouillez-les.", grouped.join(", ")));
@@ -155,7 +161,7 @@ impl Doc {
         let width = match d {
             Dialog::Import(_) => 860.0,
             Dialog::Scenarios => 1000.0,
-            Dialog::Trombi { .. } => 780.0,
+            Dialog::Trombi { .. } | Dialog::Quick(_) => 780.0,
             Dialog::Paste(_) => 700.0,
             Dialog::Tags(..) | Dialog::Decisions => 640.0,
             Dialog::Propose { .. } => 520.0,
@@ -311,6 +317,7 @@ impl Doc {
             Dialog::Decisions => self.decisions(ui),
             Dialog::Propose { redo } => self.propose_dialog(ui, redo),
             Dialog::Scenarios => self.scenarios(ui),
+            Dialog::Quick(q) => self.quick(ui, q),
             Dialog::Report { title: t, intro, lines } => {
                 ui.label(title(t.as_str()));
                 ui.label(intro.as_str());
@@ -404,12 +411,12 @@ impl Doc {
             }
         });
         let level = self.lv().map_or(String::new(), |l| l.name.clone());
-        ui.label(muted("Un élève déjà présent est mis à jour : ses tags et sa place sont conservés. Le trombinoscope n'indique pas le sexe : sélectionnez des cartes, puis « Sexe »."));
+        ui.label(muted("Un élève déjà présent est mis à jour : ses tags et sa place sont conservés. Le trombinoscope n'indique pas le sexe : « Saisie rapide » permet de l'ajouter ensuite."));
         let (go, no) = buttons(ui, &format!("Importer dans « {level} »"), true);
         if go {
             let i = self.level;
             let r = self.h.edit(|p| import::apply_trombi(p, i, entries));
-            self.say(format!("{} élèves ajoutés, {} mis à jour.", r.added, r.updated));
+            self.say(format!("{} élèves ajoutés, {} mis à jour. « Saisie rapide » permet d'ajouter le sexe, la maîtrise et les tags au clavier.", r.added, r.updated));
         }
         if go || no {
             self.textures.retain(|id, _| *id < Id::MAX / 2);
@@ -504,6 +511,14 @@ impl Doc {
                 });
                 ui.end_row();
                 if !self.hide_tags {
+                    ui.label("Présence");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut s.doubt, None, "Certaine");
+                        for d in [Doubt::MayLeave, Doubt::MayCome] {
+                            ui.selectable_value(&mut s.doubt, Some(d), d.label());
+                        }
+                    });
+                    ui.end_row();
                     ui.label("Maîtrise");
                     let name = |g: Option<u8>| g.map_or("Non renseignée".to_owned(), |g| format!("{g}  {}", GRADES[g.clamp(1, 4) as usize - 1]));
                     egui::ComboBox::from_id_salt("maitrise").width(230.0).selected_text(name(s.grade)).show_ui(ui, |ui| {
@@ -628,12 +643,69 @@ impl Doc {
         !(ok || no)
     }
 
+    /// Les élèves qui changent de classe entre le scénario affiché et un autre ; renvoie celui sur qui on clique.
+    fn who_moves(&mut self, ui: &mut Ui, l: &Level) -> Option<Id> {
+        if self.versus >= l.scenarios.len() || self.versus == l.active {
+            self.versus = if l.active + 1 < l.scenarios.len() { l.active + 1 } else { l.active - 1 };
+        }
+        ui.horizontal(|ui| {
+            ui.label(strong("Qui change de classe"));
+            ui.label(format!("si l'on passe de « {} » à", l.scenario().name));
+            egui::ComboBox::from_id_salt("autre scénario").width(200.0).selected_text(&l.scenarios[self.versus].name).show_ui(ui, |ui| {
+                for (i, s) in l.scenarios.iter().enumerate().filter(|x| x.0 != l.active) {
+                    ui.selectable_value(&mut self.versus, i, &s.name);
+                }
+            });
+        });
+        let moves = l.moves(l.scenario(), &l.scenarios[self.versus]);
+        if moves.is_empty() {
+            ui.label("Personne : les classes sont identiques.");
+            return None;
+        }
+        let rank = |c: Option<Id>| l.classes.iter().position(|k| Some(k.id) == c).unwrap_or(l.classes.len());
+        let name = |i: usize| l.classes.get(i).map_or("À placer", |c| c.name.as_str());
+        let mut groups: std::collections::BTreeMap<(usize, usize), Vec<&Student>> = Default::default();
+        for (id, a, b) in &moves {
+            groups.entry((rank(*a), rank(*b))).or_default().extend(l.student(*id));
+        }
+        ui.label(muted(match moves.len() {
+            1 => "1 élève. Cliquez sur sa photo pour le retrouver dans le tableau.".into(),
+            n => format!("{n} élèves sur {}. Cliquez sur l'un d'eux pour le retrouver dans le tableau.", l.students.len()),
+        }));
+        let mut clicked = None;
+        let used = ui.min_rect().height();
+        let tall = (ui.ctx().content_rect().height() - used - 190.0).clamp(110.0, 420.0);
+        ScrollArea::vertical().id_salt("changements").max_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+            for ((a, b), who) in groups {
+                ui.label(strong(format!("{} vers {} ({})", name(a), name(b), who.len())));
+                ui.horizontal_wrapped(|ui| {
+                    for s in who {
+                        let g = ui.painter().layout_no_wrap(s.name(), regular(14.0), INK);
+                        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 48.0, 34.0), Sense::click());
+                        ui.painter().rect_filled(r, 11.0, tint(if resp.hovered() { 42 } else { 16 }));
+                        let ph = egui::Rect::from_min_size(r.min + vec2(3.0, 3.0), vec2(30.0, 28.0));
+                        self.portrait(&ui.painter().clone(), ph, s, CornerRadius::same(8));
+                        ui.painter().galley(egui::pos2(ph.right() + 8.0, r.center().y - g.size().y / 2.0), g, INK);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, s.name()));
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            clicked = Some(s.id);
+                        }
+                    }
+                });
+            }
+        });
+        clicked
+    }
+
     fn scenarios(&mut self, ui: &mut Ui) -> bool {
         ui.label(title("Comparer les scénarios"));
         let (Some(l), p) = (self.lv().cloned(), self.h.get().clone()) else { return false };
         let mut act: Option<(usize, u8)> = None;
         let mut names: Vec<String> = l.scenarios.iter().map(|s| s.name.clone()).collect();
-        ScrollArea::both().max_height(420.0).show(ui, |ui| {
+        // La liste des scénarios laisse de la place aux noms, dessous.
+        let tall = if l.scenarios.len() > 1 { (ui.ctx().content_rect().height() * 0.3).clamp(130.0, 260.0) } else { 420.0 };
+        ScrollArea::both().id_salt("liste").max_height(tall).show(ui, |ui| {
             egui::Grid::new("scenarios").striped(true).num_columns(l.classes.len() + 6).spacing(vec2(16.0, 10.0)).show(ui, |ui| {
                 for h in ["Scénario", "", "À placer", "Écarts", "Isolés", "Liens non respectés"] {
                     ui.label(strong(h));
@@ -692,6 +764,13 @@ impl Doc {
             }
         }
         ui.label(muted("Moins d'écarts ne veut pas dire meilleure classe : les tags ne disent pas tout."));
+        if l.scenarios.len() > 1 {
+            ui.separator();
+            if let Some(id) = self.who_moves(ui, &l) {
+                self.sel = [id].into();
+                return false;
+            }
+        }
         match act {
             Some((i, 0)) => drop(self.edit_level(|l| l.active = i)),
             Some((i, _)) => drop(self.edit_level(|l| {

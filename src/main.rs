@@ -2,6 +2,7 @@ mod demo;
 mod export;
 mod history;
 mod import;
+mod lock;
 mod model;
 mod photos;
 mod print;

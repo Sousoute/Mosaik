@@ -5,7 +5,7 @@ pub fn csv(level: &Level, tags: &[Tag], with_tags: bool) -> String {
     let mut w = csv::WriterBuilder::new().delimiter(b';').from_writer(vec![]);
     let mut head = vec!["Classe future", "Nom", "Prénom", "Sexe", "Né(e) le", "Classe actuelle"];
     if with_tags {
-        head.extend(["Maîtrise", "Tags"]);
+        head.extend(["Maîtrise", "Tags", "Présence"]);
     }
     // Un tableur exécuterait une cellule commençant par = + - @.
     let safe = |s: &str| if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s.to_owned() };
@@ -23,6 +23,7 @@ pub fn csv(level: &Level, tags: &[Tag], with_tags: bool) -> String {
                     tags.iter().filter(|t| s.tags.contains(&t.id)).map(|t| t.name.as_str()).collect();
                 r.push(s.grade.map_or(String::new(), |g| g.to_string()));
                 r.push(safe(&names.join(", ")));
+                r.push(s.doubt.map_or("", |d| d.label()).into());
             }
             w.write_record(&r).unwrap();
         }
@@ -45,11 +46,13 @@ mod tests {
         import::apply(&mut p, 0, &import::parse("Nom;Prénom;Tags\nA;Léa;PAP\nB;=1+1;\n"));
         let (b, c) = (p.levels[0].students[1].id, p.levels[0].classes[0].id);
         p.levels[0].place(&[b], Some(c));
+        p.levels[0].students[0].doubt = Some(crate::model::Doubt::MayLeave);
         let out = csv(&p.levels[0], &p.tags, true);
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines[1], "3eA;B;'=1+1;;;;;");
-        assert_eq!(lines[2], "À placer;A;Léa;;;;;PAP");
+        assert_eq!(lines[1], "3eA;B;'=1+1;;;;;;");
+        assert_eq!(lines[2], "À placer;A;Léa;;;;;PAP;Départ possible");
         assert!(!csv(&p.levels[0], &p.tags, false).contains("PAP"));
+        assert!(!csv(&p.levels[0], &p.tags, false).contains("Départ"));
         let back = import::parse(&out);
         assert!(import::has_name(&back.fields));
     }

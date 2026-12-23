@@ -12,6 +12,22 @@ pub enum Gender {
     G,
 }
 
+/// L'élève sera peut-être ailleurs à la rentrée (orientation, déménagement), ou peut-être ici.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Doubt {
+    MayLeave,
+    MayCome,
+}
+
+impl Doubt {
+    pub fn label(self) -> &'static str {
+        match self {
+            Doubt::MayLeave => "Départ possible",
+            Doubt::MayCome => "Arrivée possible",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Student {
@@ -27,6 +43,8 @@ pub struct Student {
     /// Palier de maîtrise, de 1 (insuffisante) à 4 (très bonne).
     pub grade: Option<u8>,
     pub photo: Option<Arc<ByteBuf>>,
+    /// Absent si la présence est certaine.
+    pub doubt: Option<Doubt>,
 }
 
 impl Student {
@@ -184,6 +202,8 @@ pub struct Stats {
     pub grades: [usize; 4],
     /// Élèves cumulant plusieurs besoins.
     pub cumul: usize,
+    /// Élèves dont la présence est incertaine.
+    pub doubt: usize,
     pub tags: BTreeMap<Id, usize>,
 }
 
@@ -287,6 +307,20 @@ impl Level {
         }
     }
 
+    /// Même niveau sans les élèves dont la présence est incertaine.
+    pub fn certain(&self) -> Level {
+        let mut l = self.clone();
+        let ids: Vec<Id> = l.students.iter().filter(|s| s.doubt.is_some()).map(|s| s.id).collect();
+        l.remove_students(&ids);
+        l
+    }
+
+    /// Élèves qui n'ont pas la même classe dans les deux scénarios : élève, avant, après.
+    pub fn moves(&self, a: &Scenario, b: &Scenario) -> Vec<(Id, Option<Id>, Option<Id>)> {
+        let at = |s: &Scenario, id| s.placement.get(&id).copied();
+        self.students.iter().map(|s| (s.id, at(a, s.id), at(b, s.id))).filter(|m| m.1 != m.2).collect()
+    }
+
     /// Relie deux à deux tous les élèves donnés. Un nouveau lien remplace l'ancien.
     pub fn link(&mut self, ids: &[Id], kind: LinkKind, reason: &str) {
         for (i, &a) in ids.iter().enumerate() {
@@ -318,6 +352,7 @@ impl Level {
                 st.grades[(g.clamp(1, 4) - 1) as usize] += 1;
             }
             st.cumul += (needs(s, tags) >= CUMUL) as usize;
+            st.doubt += s.doubt.is_some() as usize;
             for t in &s.tags {
                 *st.tags.entry(*t).or_default() += 1;
             }
@@ -507,6 +542,33 @@ mod tests {
         assert!(l.scenario().locked.is_empty());
         l.lock(&[a], "");
         assert!(l.scenario().locked.is_empty(), "un élève à placer ne se verrouille pas");
+    }
+
+    #[test]
+    fn avec_et_sans_les_eleves_incertains() {
+        let (mut p, _) = level([5, 2, 5]);
+        let l = &mut p.levels[0];
+        let (a, b) = (l.students[0].id, l.students[1].id);
+        l.link(&[a, b], LinkKind::Separate, "");
+        l.students[0].doubt = Some(Doubt::MayLeave);
+        let class = l.classes[0].id;
+        assert_eq!(l.stats(l.scenario(), &p.tags)[&class].doubt, 1);
+        let sure = l.certain();
+        assert_eq!((sure.students.len(), sure.scenario().placement.len(), sure.links.len()), (29, 29, 0));
+        assert_eq!(sure.stats(sure.scenario(), &p.tags)[&class].total, 9);
+        assert_eq!(l.students.len(), 30, "le niveau lui-même ne change pas");
+    }
+
+    #[test]
+    fn qui_change_d_un_scenario_a_l_autre() {
+        let (mut p, _) = level([0, 0, 0]);
+        let l = &mut p.levels[0];
+        let (a, b, from, to) = (l.students[0].id, l.students[1].id, l.classes[0].id, l.classes[1].id);
+        let before = l.scenario().clone();
+        l.place(&[a], Some(to));
+        l.place(&[b], None);
+        assert_eq!(l.moves(&before, l.scenario()), [(a, Some(from), Some(to)), (b, Some(from), None)]);
+        assert!(l.moves(&before, &before).is_empty());
     }
 
     #[test]

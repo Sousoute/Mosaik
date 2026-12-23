@@ -55,7 +55,7 @@ fn derive(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, Error> {
     Ok(key)
 }
 
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
+pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut n = path.as_os_str().to_owned();
     n.push(suffix);
     n.into()
@@ -151,6 +151,7 @@ mod tests {
         p.add_level("NomTresReconnaissable", 2, 28);
         p.levels[0].students.push(crate::model::Student {
             photo: Some(std::sync::Arc::new(serde_bytes::ByteBuf::from(vec![7; 50]))),
+            doubt: Some(crate::model::Doubt::MayLeave),
             ..Default::default()
         });
         p

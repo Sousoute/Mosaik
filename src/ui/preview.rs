@@ -53,6 +53,9 @@ pub fn rows(level: &Level, alerts: &[Alert], tags: &[Tag]) -> Vec<Row> {
         let n = |c: Id| alerts.iter().filter(|a| matches!(a, Alert::Alone { class, .. } if *class == c)).count();
         v.push(row("Élèves isolés", none, Some(Focus::Alone), &|c, _| n(c), &|a| matches!(a, Alert::Alone { .. }).then_some(0)));
     }
+    if some(&|s| s.doubt.is_some()) {
+        v.push(row("Incertains", none, Some(Focus::Doubt), &|_, s| s.doubt, &|_| None));
+    }
     for t in tags.iter().filter(|t| some(&|s| s.tags.contains(&t.id))) {
         v.push(row(&t.name, rgb(t.color), Some(Focus::Tag(t.id)), &|_, s| s.tags.get(&t.id).copied().unwrap_or(0), &|a| match a {
             Alert::Tag { tag, gap, .. } if *tag == t.id => Some(*gap),

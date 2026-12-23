@@ -34,6 +34,9 @@ pub fn project() -> Project {
     for (i, id) in ids.iter().enumerate().filter(|(i, _)| i % 14 != 5) {
         l.place(&[*id], Some(classes[(i + i / 14) % 4]));
     }
+    l.students[30].doubt = Some(Doubt::MayLeave);
+    l.students[31].doubt = Some(Doubt::MayLeave);
+    l.students[77].doubt = Some(Doubt::MayCome);
     l.link(&[ids[0], ids[4]], LinkKind::Separate, "Conflit répété cette année");
     l.link(&[ids[1], ids[10]], LinkKind::Together, "");
     p

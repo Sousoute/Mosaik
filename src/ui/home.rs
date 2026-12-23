@@ -1,5 +1,6 @@
 use super::theme::*;
 use super::{Jobs, Msg};
+use crate::lock::{self, Holder, Lock};
 use crate::model::Project;
 use crate::store::Vault;
 use eframe::egui::{self, Align2, Key, TextEdit, vec2};
@@ -15,6 +16,9 @@ pub struct Home {
     pub busy: bool,
     recent: Option<Option<PathBuf>>,
     focus: bool,
+    /// Qui a déjà ce fichier ouvert, et quand on l'a vérifié.
+    held: Option<Holder>,
+    looked: Option<f64>,
 }
 
 fn recent_file() -> Option<PathBuf> {
@@ -24,16 +28,16 @@ fn recent_file() -> Option<PathBuf> {
     Some(base.join("mosaik/dernier-fichier"))
 }
 
-fn calm_file() -> Option<PathBuf> {
-    Some(recent_file()?.with_file_name("animations-reduites"))
+/// Réglages gardés d'une fois sur l'autre : la présence du fichier vaut « oui ».
+pub const CALM: &str = "animations-reduites";
+pub const GUIDE: &str = "guide-vu";
+
+pub fn flag(name: &str) -> bool {
+    recent_file().is_some_and(|f| f.with_file_name(name).exists())
 }
 
-pub fn calm() -> bool {
-    calm_file().is_some_and(|f| f.exists())
-}
-
-pub fn set_calm(on: bool) {
-    if let Some(f) = calm_file() {
+pub fn set_flag(name: &str, on: bool) {
+    if let Some(f) = recent_file().map(|f| f.with_file_name(name)) {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
         let _ = if on { std::fs::write(f, "") } else { std::fs::remove_file(f) };
     }
@@ -70,9 +74,9 @@ impl Home {
         self.focus = true;
     }
 
-    /// Vrai si l'utilisateur demande l'exemple fictif.
-    pub fn show(&mut self, ui: &mut egui::Ui, jobs: &Jobs) -> bool {
-        let mut demo = false;
+    /// Si l'utilisateur demande l'exemple fictif : avec le guide ou non.
+    pub fn show(&mut self, ui: &mut egui::Ui, jobs: &Jobs) -> Option<bool> {
+        let mut demo = None;
         egui::CentralPanel::default().show(ui, |ui| {
             egui::Area::new(egui::Id::unique("accueil")).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ui.ctx(), |ui| {
                 let size: Option<egui::Rect> = ui.data(|d| d.get_temp(egui::Id::unique("accueil-cadre")));
@@ -97,7 +101,7 @@ impl Home {
         demo
     }
 
-    fn choices(&mut self, ui: &mut egui::Ui, jobs: &Jobs) -> bool {
+    fn choices(&mut self, ui: &mut egui::Ui, jobs: &Jobs) -> Option<bool> {
         ui.label(muted(concat!("Version ", env!("CARGO_PKG_VERSION"), ". Tout reste sur cet ordinateur, dans un fichier chiffré.")));
         ui.add_space(12.0);
         let wide = vec2(ui.available_width(), 42.0);
@@ -109,8 +113,13 @@ impl Home {
             let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if ui.add_sized(wide, primary(&format!("Reprendre « {name} »"))).clicked() {
                 self.ask_open(p);
-                return false;
+                return None;
             }
+        }
+        // Au tout premier lancement, le guide passe devant.
+        let first = recent.is_none() && !flag(GUIDE);
+        if first && ui.add_sized(wide, primary("Découvrir Mosaïk pas à pas")).clicked() {
+            return Some(true);
         }
         let filter = ("Classes (.repart)", &["repart"]);
         ui.add_enabled_ui(!self.busy, |ui| {
@@ -130,12 +139,36 @@ impl Home {
             }
         });
         ui.add_space(6.0);
-        ui.link("Essayer avec des élèves fictifs").clicked()
+        let mut demo = None;
+        ui.horizontal(|ui| {
+            if ui.link("Essayer avec des élèves fictifs").clicked() {
+                demo = Some(false);
+            }
+            if !first {
+                ui.add_space(10.0);
+                if ui.link("Suivre le guide").clicked() {
+                    demo = Some(true);
+                }
+            }
+        });
+        demo
     }
 
     fn password(&mut self, ui: &mut egui::Ui, jobs: &Jobs) {
         let (path, new) = self.ask.clone().unwrap();
         ui.label(muted(path.display().to_string()));
+        if !new {
+            let now = ui.input(|i| i.time);
+            if self.looked.is_none_or(|t| now - t > 3.0) {
+                (self.held, self.looked) = (lock::holder(&path), Some(now));
+            }
+            if let Some(h) = &self.held {
+                ui.add_space(6.0);
+                ui.colored_label(ALERT, format!("Déjà ouvert {}.", h.describe()));
+                ui.label("Attendez sa fermeture : à deux, une seule des versions pourra être enregistrée dans ce fichier.");
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(3));
+            }
+        }
         ui.add_space(12.0);
         ui.label(if new { "Choisissez un mot de passe (8 caractères au moins)" } else { "Mot de passe" });
         let w = ui.available_width();
@@ -157,7 +190,7 @@ impl Home {
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let go = ui.add_enabled(ok && !self.busy, primary(if new { "Créer" } else { "Ouvrir" })).clicked();
+            let go = ui.add_enabled(ok && !self.busy, primary(if new { "Créer" } else if self.held.is_some() { "Ouvrir quand même" } else { "Ouvrir" })).clicked();
             if ui.button("Retour").clicked() {
                 *self = Self::default();
                 return;
@@ -166,6 +199,7 @@ impl Home {
                 self.busy = true;
                 self.error = None;
                 let pass = std::mem::take(&mut self.pass);
+                let ctx = jobs.ctx.clone();
                 self.again.clear();
                 jobs.run(move || {
                     let r = if new {
@@ -176,7 +210,10 @@ impl Home {
                     } else {
                         Vault::open(&path, &pass)
                     };
-                    Msg::Opened(r.map_err(|e| e.to_string()))
+                    Msg::Opened(r.map_err(|e| e.to_string()).map(|(v, p)| {
+                        let lock = Lock::take(&path, move || ctx.request_repaint());
+                        (v, p, lock)
+                    }))
                 });
             }
             if self.busy {

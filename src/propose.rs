@@ -46,8 +46,9 @@ impl Problem {
         let mut names: Vec<&str> = l.students.iter().map(|s| s.origin.as_str()).filter(|o| !o.is_empty()).collect();
         names.sort();
         names.dedup();
-        // 0-1 : sexe ; 2-5 : maîtrise ; 6 : cumul ; puis les tags.
-        let mut weights = vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0];
+        // 0-1 : sexe ; 2-5 : maîtrise ; 6 : cumul ; 7 : présence incertaine ; puis les tags.
+        // Répartir les incertains évite qu'une seule classe se vide à la rentrée.
+        let mut weights = vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0];
         weights.extend(balanced.iter().map(|_| 1.0));
         let traits: Vec<Vec<usize>> = l
             .students
@@ -58,7 +59,10 @@ impl Problem {
                 if needs(s, tags) >= CUMUL {
                     v.push(6);
                 }
-                v.extend(balanced.iter().enumerate().filter(|(_, t)| s.tags.contains(&t.id)).map(|(i, _)| 7 + i));
+                if s.doubt.is_some() {
+                    v.push(7);
+                }
+                v.extend(balanced.iter().enumerate().filter(|(_, t)| s.tags.contains(&t.id)).map(|(i, _)| 8 + i));
                 v
             })
             .collect();
@@ -159,6 +163,30 @@ impl Problem {
     }
 }
 
+/// Les classes sont interchangeables tant qu'aucun élève n'y est fixé : on leur donne le nom qui fait
+/// bouger le moins de monde, sinon la comparaison avec le scénario de départ ne voudrait rien dire.
+fn align(at: &mut [usize], now: &[Option<usize>], fixed: &[Option<usize>], capacity: &[usize]) {
+    let k = capacity.len();
+    // same[a][n] : élèves de la nouvelle classe `a` qui étaient dans la classe `n`.
+    let mut same = vec![vec![0; k]; k];
+    at.iter().zip(now).for_each(|(a, n)| n.iter().for_each(|n| same[*a][*n] += 1));
+    let free: Vec<usize> = (0..k).filter(|c| !fixed.contains(&Some(*c))).collect();
+    let mut name: Vec<usize> = (0..k).collect();
+    let mut better = true;
+    while std::mem::take(&mut better) {
+        for (i, &a) in free.iter().enumerate() {
+            for &b in &free[i + 1..] {
+                let (x, y) = (name[a], name[b]);
+                if capacity[x] == capacity[y] && same[a][y] + same[b][x] > same[a][x] + same[b][y] {
+                    name.swap(a, b);
+                    better = true;
+                }
+            }
+        }
+    }
+    at.iter_mut().for_each(|a| *a = name[*a]);
+}
+
 /// Trois scénarios complets. `redo` : seuls les élèves verrouillés restent en place ;
 /// sinon, tous ceux qui sont déjà placés.
 pub fn propose(l: &Level, tags: &[Tag], redo: bool, seed: u64) -> Vec<Scenario> {
@@ -166,19 +194,14 @@ pub fn propose(l: &Level, tags: &[Tag], redo: bool, seed: u64) -> Vec<Scenario> 
         return vec![];
     }
     let now = l.scenario();
-    let fixed: Vec<Option<usize>> = l
-        .students
-        .iter()
-        .map(|s| {
-            let c = now.placement.get(&s.id).filter(|_| !redo || now.locked.contains_key(&s.id))?;
-            l.classes.iter().position(|k| k.id == *c)
-        })
-        .collect();
+    let placed: Vec<Option<usize>> = l.students.iter().map(|s| now.placement.get(&s.id).and_then(|c| l.classes.iter().position(|k| k.id == *c))).collect();
+    let fixed: Vec<Option<usize>> = l.students.iter().zip(&placed).map(|(s, c)| c.filter(|_| !redo || now.locked.contains_key(&s.id))).collect();
     let p = Problem::new(l, tags);
     let first = (1..).find(|n| !l.scenarios.iter().any(|s| s.name == format!("Proposition {n}"))).unwrap_or(1);
     (0..3)
         .map(|v| {
-            let at = p.solve(&fixed, seed + v + 1);
+            let mut at = p.solve(&fixed, seed + v + 1);
+            align(&mut at, &placed, &fixed, &p.capacity);
             Scenario {
                 name: format!("Proposition {}", first + v),
                 placement: l.students.iter().zip(at).map(|(s, c)| (s.id, l.classes[c].id)).collect(),
@@ -213,6 +236,22 @@ mod tests {
             assert!(alerts.len() <= 1 && alerts.len() < before);
         }
         assert_ne!(v[0].placement, v[1].placement);
+    }
+
+    #[test]
+    fn les_noms_de_classe_suivent_les_eleves() {
+        // Même répartition, noms permutés : personne ne doit bouger.
+        let now: Vec<Option<usize>> = [0, 0, 0, 1, 1, 1, 2, 2, 2].map(Some).into();
+        let shuffled = vec![2, 2, 2, 0, 0, 0, 1, 1, 1];
+        let mut at = shuffled.clone();
+        align(&mut at, &now, &[None; 9], &[28, 28, 28]);
+        assert_eq!(at.iter().map(|a| Some(*a)).collect::<Vec<_>>(), now);
+        // Une classe où un élève est verrouillé, ou d'une autre taille, garde son nom.
+        for (fixed, capacity) in [([Some(2); 9], [28, 28, 28]), ([None; 9], [28, 20, 24])] {
+            let mut at = shuffled.clone();
+            align(&mut at, &now, &fixed, &capacity);
+            assert!(at.iter().zip(&shuffled).all(|(a, b)| (*b != 2 && capacity == [28; 3]) || a == b), "{at:?}");
+        }
     }
 
     #[test]

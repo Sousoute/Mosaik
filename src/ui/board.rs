@@ -21,6 +21,7 @@ pub enum Focus {
     Grade(u8),
     Cumul,
     Alone,
+    Doubt,
 }
 
 impl Focus {
@@ -30,6 +31,7 @@ impl Focus {
             Focus::Grade(g) => s.grade == Some(g),
             Focus::Cumul => needs(s, tags) >= CUMUL,
             Focus::Alone => alone,
+            Focus::Doubt => s.doubt.is_some(),
         }
     }
 }
@@ -166,7 +168,7 @@ impl Doc {
     pub fn board(&mut self, ui: &mut Ui) {
         let all = ui.ctx().content_rect().shrink(EDGE);
         let top = Rect::from_min_size(all.min, vec2(all.width(), if self.lv().is_some() { 98.0 } else { 56.0 }));
-        let level = self.lv().cloned();
+        let level = self.seen();
         let tags = self.h.get().tags.clone();
         let alerts = level.as_ref().map_or(vec![], |l| l.alerts(l.scenario(), &tags, self.h.get().threshold));
         if self.stage.is_none() {
@@ -251,10 +253,10 @@ impl Doc {
         let room = side.height() - GAP - if table.is_empty() { 0.0 } else { GAP };
         let tall = |row: f32| if table.is_empty() { 0.0 } else { 46.0 + table.len() as f32 * row };
         let card = self.card_h + 24.0;
-        let row_h = ((room - want.min(130.0) - card).min(room * 0.55) - 46.0).max(0.0) / table.len().max(1) as f32;
-        let row_h = row_h.clamp(20.0, 27.0);
+        let row_h = ((room - want.min(118.0) - card).min(room * 0.55) - 46.0).max(0.0) / table.len().max(1) as f32;
+        let row_h = row_h.clamp(18.5, 27.0);
         let table_h = tall(row_h).min(room * 0.55);
-        let least = want.min(130.0);
+        let least = want.min(118.0);
         let pool_h = want.min((room - table_h - card).max(least)).min(room - table_h);
         let reserve = Rect::from_min_size(side.min, vec2(side.width(), pool_h));
         let bottom = side.bottom() - if table.is_empty() { 0.0 } else { table_h + GAP };
@@ -407,6 +409,9 @@ impl Doc {
                         n => format!("{n} points à regarder"),
                     }));
                 }
+                if first > 1230.0 {
+                    self.doubt_toggle(ui);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.lv().is_some() && ui.add(primary("Proposer")).on_hover_text("Obtenir trois répartitions à discuter, sans toucher à la vôtre").clicked() {
                         self.dialog = Some(Dialog::Propose { redo: false });
@@ -426,6 +431,10 @@ impl Doc {
             }
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 37.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.menu_button("Importer", |ui| self.import_menu(ui));
+                let some = self.lv().is_some_and(|l| !l.students.is_empty());
+                if !self.hide_tags && ui.add_enabled(some, egui::Button::new("Saisie rapide")).on_hover_text("Sexe, maîtrise et tags au clavier, un élève à la fois").clicked() {
+                    self.start_quick();
+                }
                 if !self.hide_tags && ui.button("Tags").on_hover_text("Créer, renommer, colorer les tags").clicked() {
                     self.dialog = Some(Dialog::Tags(self.h.get().tags.clone(), String::new()));
                 }
@@ -433,7 +442,7 @@ impl Doc {
                     self.dialog = Some(Dialog::Decisions);
                 }
                 ui.menu_button("Exporter", |ui| self.export_menu(ui));
-                if wide > 1130.0 && ui.button("Ajouter une classe").clicked() {
+                if wide > 1250.0 && ui.button("Ajouter une classe").clicked() {
                     self.dialog = self.lv().map(new_class);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -441,7 +450,7 @@ impl Doc {
                     if ui.add_enabled(classes, egui::Button::new("Présenter")).on_hover_text("Une ou deux classes en grand et en plein écran, données masquées").clicked() {
                         self.start_stage(&ui.ctx().clone());
                     }
-                    if wide > 900.0 {
+                    if wide > 990.0 {
                         let hide = if self.hide_tags { "Afficher les données" } else { "Masquer les données" };
                         if ui.button(hide).on_hover_text("À masquer avant de projeter l'écran").clicked() {
                             self.toggle_hide();
@@ -456,10 +465,32 @@ impl Doc {
                     if !self.hide_tags && !self.h.get().tags.is_empty() {
                         self.filter_menu(ui);
                     }
-                    let w = if wide > 1230.0 { 150.0 } else { 100.0 };
+                    let w = if wide > 1300.0 { 150.0 } else if wide > 830.0 { 100.0 } else { 62.0 };
                     ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Rechercher").desired_width(w).margin(vec2(14.0, 10.0)).background_color(Color32::from_white_alpha(150)));
                 });
             });
+        });
+    }
+
+    /// Montre le tableau avec ou sans les élèves dont la présence est incertaine.
+    fn doubt_toggle(&mut self, ui: &mut Ui) {
+        let n = self.lv().map_or(0, |l| l.students.iter().filter(|s| s.doubt.is_some()).count());
+        if n == 0 || (self.hide_tags && !self.without) {
+            return;
+        }
+        let who = if n == 1 { "l'incertain".to_owned() } else { format!("les {n} incertains") };
+        let r = ui.add(egui::Button::new(format!("{} {who}", if self.without { "Avec" } else { "Sans" })).selected(self.without));
+        if r.clicked() {
+            self.without = !self.without;
+        }
+        r.on_hover_ui(|ui| {
+            ui.label("Élèves marqués « Départ possible » ou « Arrivée possible »");
+            let (Some(l), p) = (self.lv(), self.h.get()) else { return };
+            if self.hide_tags {
+                return;
+            }
+            let count = |l: &Level| l.alerts(l.scenario(), &p.tags, p.threshold).len();
+            ui.label(format!("Points à regarder : {} avec eux, {} sans eux", count(l), count(&l.certain())));
         });
     }
 
@@ -550,6 +581,7 @@ impl Doc {
             if ui.button(if self.hide_tags { "Afficher les données" } else { "Masquer les données" }).clicked() {
                 self.toggle_hide();
             }
+            self.doubt_toggle(ui);
             if ui.button("Ajouter une classe…").clicked() {
                 self.dialog = self.lv().map(new_class);
             }
@@ -568,7 +600,7 @@ impl Doc {
         ui.separator();
         ui.checkbox(&mut self.rows, "Présenter les élèves en liste");
         if ui.checkbox(&mut self.calm, "Réduire les animations").changed() {
-            home::set_calm(self.calm);
+            home::set_flag(home::CALM, self.calm);
         }
         ui.horizontal(|ui| {
             ui.label("Taille");
@@ -583,6 +615,9 @@ impl Doc {
         ui.separator();
         if self.saver.is_some() && ui.button("Enregistrer une copie…").clicked() {
             self.pick_copy();
+        }
+        if self.saver.is_none() && self.tour.is_none() && ui.button("Suivre le guide").clicked() {
+            self.tour = Some(super::tour::Tour::new(self.h.get()));
         }
         if ui.button("Fermer et revenir à l'accueil").clicked() {
             self.leaving = true;
@@ -684,8 +719,11 @@ impl Doc {
         let name_at = Rect::from_min_size(pos2(left, rect.top() + 11.0), name.size());
         p.galley(name_at.min, name, INK);
         let over = class.is_some_and(|c| mine.len() > c.capacity);
-        let count = class.map_or(mine.len().to_string(), |c| format!("{} / {}", mine.len(), c.capacity));
-        let count = line(&p, &count, if over { bold(14.5) } else { regular(14.5) }, if over { ALERT } else { MUTED }, 90.0);
+        // « 24 à 26 » : effectif sans, puis avec les élèves incertains.
+        let unsure = if self.hide_tags { 0 } else { mine.iter().filter(|s| s.doubt.is_some()).count() };
+        let size = if unsure > 0 { format!("{} à {}", mine.len() - unsure, mine.len()) } else { mine.len().to_string() };
+        let count = class.map_or(size.clone(), |c| format!("{size} / {}", c.capacity));
+        let count = line(&p, &count, if over { bold(14.5) } else { regular(14.5) }, if over { ALERT } else { MUTED }, 120.0);
         let count_at = pos2(name_at.right() + 8.0, name_at.bottom() - count.size().y - 2.0);
         let free = count_at.x + count.size().x + 10.0;
         p.galley(count_at, count, INK);
@@ -709,8 +747,22 @@ impl Doc {
                 acts.push(Act::Open(Dialog::Class { id: Some(c.id), name: c.name.clone(), capacity: c.capacity }));
             }
             let what: Vec<_> = if self.hide_tags { vec![] } else { remarks(level, c.id, alerts, tags) };
+            // Une pastille ne se coupe jamais : si le texte ne tient pas, on dit moins, mais en entier.
+            let wide = |t: &str| p.layout_no_wrap(t.to_owned(), bold(13.0), INK).size().x + 18.5;
+            let room = right - free;
+            let more = if what.len() > 1 { wide(&format!("+{}", what.len() - 1)) + 5.0 } else { 0.0 };
             if let Some(w) = &warning {
-                self.pill(ui, right, rect.top() + 13.0, right - free, w, ALERT, Color32::WHITE, ("lien", c.id));
+                let w = shortest(&[w, w.split(" de ").next().unwrap_or(w).split(" avec ").next().unwrap_or(w), "!"], room, wide);
+                self.pill(ui, right, rect.top() + 13.0, room, w, ALERT, Color32::WHITE, ("lien", c.id));
+            } else if let Some(first) = what.first().filter(|f| wide(&f.0) + more > room) {
+                let n = what.len();
+                let texts = [format!("{n} points à regarder"), format!("{n} points"), n.to_string()];
+                let texts = if n > 1 { texts } else { ["1 point à regarder".into(), "1 point".into(), "1".into()] };
+                let r = self.pill(ui, right, rect.top() + 13.0, room, shortest(&texts.each_ref().map(String::as_str), room, wide), ALERT, Color32::WHITE, ("alerte", c.id));
+                if n == 1 && r.hovered() {
+                    self.hover_tag = first.2;
+                }
+                r.on_hover_ui(|ui| what.iter().for_each(|w| drop(ui.label(&w.1))));
             } else if let Some(first) = what.first() {
                 let mut x = right;
                 if what.len() > 1 {
@@ -718,14 +770,12 @@ impl Doc {
                     x = r.rect.left() - 5.0;
                     r.on_hover_ui(|ui| what.iter().for_each(|w| drop(ui.label(&w.1))));
                 }
-                if x - free > 60.0 {
-                    let r = self.pill(ui, x, rect.top() + 13.0, x - free, &first.0, ALERT, Color32::WHITE, ("alerte", c.id));
-                    if r.hovered() {
-                        self.hover_tag = first.2;
-                    }
-                    r.on_hover_text(&first.1);
+                let r = self.pill(ui, x, rect.top() + 13.0, x - free, &first.0, ALERT, Color32::WHITE, ("alerte", c.id));
+                if r.hovered() {
+                    self.hover_tag = first.2;
                 }
-            } else if !self.hide_tags && !mine.is_empty() && right - free > 80.0 && level.students.iter().all(|s| place.contains_key(&s.id)) {
+                r.on_hover_text(&first.1);
+            } else if !self.hide_tags && !mine.is_empty() && room > wide("Équilibrée") && level.students.iter().all(|s| place.contains_key(&s.id)) {
                 // Tant qu'il reste des élèves à placer, l'absence d'alerte ne prouve rien.
                 self.pill(ui, right, rect.top() + 13.0, right - free, "Équilibrée", Color32::from_white_alpha(190), GOOD, ("ok", c.id));
             }
@@ -846,7 +896,7 @@ impl Doc {
                 continue;
             }
             let (fill, ink) = RAMP[i];
-            ui.painter().rect_filled(b, 6.0, fill);
+            ui.painter().rect(b, 6.0, fill, Stroke::new(1.0, tint(60)), StrokeKind::Inside);
             if b.width() > 13.0 {
                 ui.painter().text(b.center(), Align2::CENTER_CENTER, n, bold(13.0), ink);
             }
@@ -933,6 +983,7 @@ impl Doc {
         let selected = self.sel.contains(&s.id);
         let lock = level.scenario().locked.get(&s.id);
         let grade = s.grade.filter(|_| show);
+        let doubt = s.doubt.filter(|_| show);
         let moving = egui::DragAndDrop::payload::<Dragged>(ui.ctx()).is_some_and(|d| d.0.contains(&s.id));
         let dim = moving || !found || hover.is_some_and(|f| !f.shows(s, all_tags, alone));
         let strength = ui.ctx().animate_value_with_time(EId::unique(("force", s.id)), if dim { 0.2 } else { 1.0 }, self.time(0.15));
@@ -958,6 +1009,9 @@ impl Doc {
             if lock.is_some() {
                 padlock(&p, pos2(r.right() - 13.0, r.top() + 12.0));
             }
+            if doubt.is_some() {
+                question(&p, ph.left_bottom() + vec2(8.0, -7.0));
+            }
             if selected || broken || resp.hovered() {
                 let c = if selected { INK } else if broken { ALERT } else { ACCENT };
                 p.rect_stroke(r, 12.0, Stroke::new(if resp.hovered() && !selected { 1.0 } else { 2.0 }, c), StrokeKind::Inside);
@@ -978,6 +1032,9 @@ impl Doc {
                 let c = ph.left_top() + vec2(10.0, 11.0);
                 p.rect_filled(Rect::from_center_size(c, vec2(17.0, 19.0)), 6.0, Color32::from_white_alpha(225));
                 padlock(&p, c);
+            }
+            if doubt.is_some() {
+                question(&p, ph.left_bottom() + vec2(10.0, -10.0));
             }
             let first = if last { s.first.clone() } else { short_name(s, &self.twins) };
             let font = bold(if last { 13.5 } else { 12.0 });
@@ -1019,6 +1076,9 @@ impl Doc {
             }
             if let Some(g) = grade {
                 ui.label(format!("Maîtrise {}", GRADES[g.clamp(1, 4) as usize - 1].to_lowercase()));
+            }
+            if let Some(d) = doubt {
+                ui.label(d.label());
             }
             if alone {
                 ui.colored_label(ALERT, format!("Sans aucun camarade de {}", s.origin));
@@ -1067,8 +1127,13 @@ impl Doc {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.add(egui::Label::new(RichText::new(s.name()).font(bold(17.0))).truncate());
+                        let mut about = vec![];
                         if !s.origin.is_empty() {
-                            ui.label(muted(format!("Vient de {}", s.origin)));
+                            about.push(format!("Vient de {}", s.origin));
+                        }
+                        about.extend(s.doubt.filter(|_| !self.hide_tags).map(|d| d.label().to_owned()));
+                        if !about.is_empty() {
+                            ui.label(muted(about.join(", ")));
                         }
                         if !self.hide_tags {
                             self.grades(ui, level, &ids);
@@ -1131,6 +1196,20 @@ impl Doc {
                     }
                 }
             });
+            if !self.hide_tags {
+                ui.menu_button("Présence", |ui| {
+                    for (n, d) in [("Certaine", None), (Doubt::MayLeave.label(), Some(Doubt::MayLeave)), (Doubt::MayCome.label(), Some(Doubt::MayCome))] {
+                        let on = ids.iter().filter_map(|i| level.student(*i)).all(|s| s.doubt == d);
+                        if ui.selectable_label(on, n).clicked() {
+                            self.edit_level(|l| l.students.iter_mut().filter(|s| ids.contains(&s.id)).for_each(|s| s.doubt = d));
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Départ confirmé : supprimer…").clicked() {
+                        acts.push(Act::Remove(ids.clone()));
+                    }
+                });
+            }
             if ids.len() > 1 {
                 for (n, kind) in [("À séparer", LinkKind::Separate), ("À garder ensemble", LinkKind::Together)] {
                     if ui.button(n).clicked() {
@@ -1228,7 +1307,7 @@ impl Doc {
             p.hline(r.x_range(), r.top(), Stroke::new(1.0, tint(34)));
             let mut x = r.left();
             if row.color != Color32::TRANSPARENT {
-                p.circle_filled(pos2(x + 5.0, r.center().y), 4.5, row.color);
+                p.circle(pos2(x + 5.0, r.center().y), 4.5, row.color, Stroke::new(1.0, tint(90)));
                 x += 15.0;
             }
             let g = line(&p, &row.name, regular(14.0), INK, r.left() + first - x - 4.0);
@@ -1236,7 +1315,7 @@ impl Doc {
             for (i, was) in row.cells.iter().enumerate() {
                 let now: Cell = next.and_then(|n| n.get(k)).map_or(*was, |r| r.cells[i]);
                 let c = pos2(r.left() + first + (i as f32 + 0.5) * cell, r.center().y);
-                let b = Rect::from_center_size(c, vec2(cell.min(28.0) - 2.0, 20.0));
+                let b = Rect::from_center_size(c, vec2(cell.min(28.0) - 2.0, (row_h - 0.5).min(20.0)));
                 let (tone, _) = preview::verdict(*was, now, row.focus);
                 let changed = now.0 != was.0 || tone != Tone::Plain;
                 // Une case qui change est cerclée ; le rouge et le vert disent dans quel sens.
@@ -1337,6 +1416,17 @@ pub fn describe(level: &Level, l: &Link) -> String {
     format!("{k} : {} et {}{why}", n(l.a), n(l.b))
 }
 
+/// Le premier texte qui tient dans la place, sinon le plus court.
+fn shortest<'a>(texts: &[&'a str], room: f32, wide: impl Fn(&str) -> f32) -> &'a str {
+    texts.iter().find(|t| wide(t) <= room).or(texts.last()).copied().unwrap_or("")
+}
+
+/// Présence incertaine.
+fn question(p: &egui::Painter, c: Pos2) {
+    p.circle(c, 8.0, Color32::WHITE, Stroke::new(1.5, INK));
+    p.text(c, Align2::CENTER_CENTER, "?", bold(12.5), INK);
+}
+
 fn padlock(p: &egui::Painter, c: Pos2) {
     p.circle_stroke(c - vec2(0.0, 2.0), 3.2, Stroke::new(1.6, INK));
     p.rect_filled(Rect::from_center_size(c + vec2(0.0, 2.5), vec2(10.0, 7.5)), 1.5, INK);
@@ -1392,6 +1482,14 @@ mod tests {
             let f = fit(vec2(w, h), n);
             assert!(f.cols >= 1 && f.cols as f32 * (f.size.x + SPACE) - SPACE <= w + 0.1, "{f:?}");
         }
+    }
+
+    #[test]
+    fn une_pastille_n_est_jamais_coupee() {
+        let wide = |t: &str| t.chars().count() as f32 * 7.0 + 18.0;
+        let texts = ["12 points à regarder", "12 points", "12"];
+        let fits: Vec<&str> = [200.0, 100.0, 40.0, 5.0].map(|r| shortest(&texts, r, wide)).into();
+        assert_eq!(fits, ["12 points à regarder", "12 points", "12", "12"]);
     }
 
     #[test]
